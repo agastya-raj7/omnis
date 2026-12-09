@@ -1,0 +1,62 @@
+{
+  "archive": "omnis-20261118T095147-4013398.dump",
+  "archive_bytes": 331073,
+  "test_database": "omnis_restore_test_20261118095148_09c6d66d",
+  "tables": {
+    "audit": {
+      "rows": 55,
+      "digest": "e9e9c149ef7e05a2eccbb696ec0fd180"
+    },
+    "deliveries": {
+      "rows": 102,
+      "digest": "d0d0c122cee473956fec2623b6d8d18d"
+    },
+    "device_operations": {
+      "rows": 11,
+      "digest": "d1861d9ae3af7794520c3240b7288bea"
+    },
+    "device_settings_jobs": {
+      "rows": 1,
+      "digest": "01d4bad4e86130608ed22bda83a6a6a0"
+    },
+    "devices": {
+      "rows": 3,
+      "digest": "af9091f34947df1809b7e315fdadfc00"
+    },
+    "employee_devices": {
+      "rows": 5,
+      "digest": "a3a88b4812776deeb43cc82b3f90900f"
+    },
+    "employees": {
+      "rows": 5,
+      "digest": "29f537f30f009a7c0599e8a4f29abce7"
+    },
+    "matrix_devices": {
+      "rows": 1,
+      "digest": "0efb09674c57fca538cf9f4db30d5bca"
+    },
+    "matrix_events": {
+      "rows": 52,
+      "digest": "d6f814de7f1bbead9374ef311f78df8f"
+    },
+    "offline_registration_events": {
+      "rows": 13,
+      "digest": "467644d9ca77b3ea418ea3d050aa2931"
+    },
+    "offline_registrations": {
+      "rows": 3,
+      "digest": "8ee8adf005afde121b75b2a538ffb0d8"
+    },
+    "punches": {
+      "rows": 12016,
+      "digest": "4eedeadff53f47b8b209cb3f391f682d"
+    },
+    "schema_migrations": {
+      "rows": 4,
+      "digest": "446788a94cc84042a50103b6e63f6744"
+    }
+  },
+  "full_row_digests_match": true,
+  "identity_sequences_match": true,
+  "test_database_removed": true
+}

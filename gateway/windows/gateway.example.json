@@ -1,0 +1,7 @@
+{
+  "listen_ip": "192.168.50.1",
+  "device_ip": "192.168.50.2",
+  "server_ip": "192.168.0.195",
+  "server_name": "omnis.parason.com",
+  "listen_port": 8090
+}

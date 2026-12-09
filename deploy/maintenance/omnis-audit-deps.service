@@ -1,0 +1,9 @@
+[Unit]
+Description=Omnis monthly dependency check (report only)
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /home/it/omnis/deploy/maintenance/omnis-audit-deps-monthly.sh
+TimeoutStartSec=900

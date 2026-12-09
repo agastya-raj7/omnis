@@ -1,0 +1,12 @@
+{
+  "omnis-app-1": {
+    "samples": 66,
+    "peak_cpu_percent": 37.95,
+    "peak_memory_mib": 59.62
+  },
+  "omnis-db-1": {
+    "samples": 66,
+    "peak_cpu_percent": 98.58,
+    "peak_memory_mib": 44.82
+  }
+}

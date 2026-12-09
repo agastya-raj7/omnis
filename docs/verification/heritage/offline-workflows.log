@@ -1,0 +1,1 @@
+PASS browser: dedicated route/login, local setup ACK, bounded pause/resume, discovery/replay, review/import, desktop/mobile, logout; isolated PostgreSQL only.

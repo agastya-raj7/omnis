@@ -1,0 +1,210 @@
+ Container omnis-db-1 Running 
+ Image omnis-verify Building 
+#1 [internal] load local bake definitions
+#1 reading from stdin 508B done
+#1 DONE 0.0s
+
+#2 [internal] load build definition from Dockerfile
+#2 transferring dockerfile: 725B done
+#2 DONE 0.0s
+
+#3 [internal] load metadata for docker.io/library/python:3.12-slim
+#3 DONE 1.2s
+
+#4 [internal] load .dockerignore
+#4 transferring context: 123B done
+#4 DONE 0.0s
+
+#5 [internal] load build context
+#5 transferring context: 122.16kB done
+#5 DONE 0.0s
+
+#6 [base 1/6] FROM docker.io/library/python:3.12-slim@sha256:6b25cbe6577518889d553cdd5a5da97d259348d8f6e45b527dd731caaba27a07
+#6 resolve docker.io/library/python:3.12-slim@sha256:6b25cbe6577518889d553cdd5a5da97d259348d8f6e45b527dd731caaba27a07 0.0s done
+#6 DONE 0.0s
+
+#7 [base 3/6] COPY requirements.txt .
+#7 CACHED
+
+#8 [base 2/6] WORKDIR /app
+#8 CACHED
+
+#9 [base 4/6] RUN pip install --no-cache-dir -r requirements.txt && useradd --uid 10001 --create-home omnis
+#9 CACHED
+
+#10 [base 5/6] COPY attendance ./attendance
+#10 CACHED
+
+#11 [base 6/6] COPY static ./static
+#11 DONE 0.0s
+
+#12 [verification 1/5] COPY requirements-dev.txt .
+#12 DONE 0.0s
+
+#13 [verification 2/5] RUN pip install --no-cache-dir -r requirements-dev.txt
+#13 1.738 Requirement already satisfied: fastapi<1,>=0.115 in /usr/local/lib/python3.12/site-packages (from -r /app/requirements.txt (line 1)) (0.162.0)
+#13 1.739 Requirement already satisfied: uvicorn<1,>=0.30 in /usr/local/lib/python3.12/site-packages (from -r /app/requirements.txt (line 2)) (0.54.0)
+#13 1.739 Requirement already satisfied: psycopg<4,>=3.2 in /usr/local/lib/python3.12/site-packages (from psycopg[binary,pool]<4,>=3.2->-r /app/requirements.txt (line 3)) (3.3.6)
+#13 1.838 Collecting httpx<1,>=0.27 (from -r requirements-dev.txt (line 2))
+#13 1.909   Downloading httpx-0.28.1-py3-none-any.whl.metadata (7.1 kB)
+#13 1.921 Requirement already satisfied: starlette>=0.46.0 in /usr/local/lib/python3.12/site-packages (from fastapi<1,>=0.115->-r /app/requirements.txt (line 1)) (1.10.0)
+#13 1.921 Requirement already satisfied: pydantic>=2.9.0 in /usr/local/lib/python3.12/site-packages (from fastapi<1,>=0.115->-r /app/requirements.txt (line 1)) (2.14.1)
+#13 1.922 Requirement already satisfied: typing-extensions>=4.8.0 in /usr/local/lib/python3.12/site-packages (from fastapi<1,>=0.115->-r /app/requirements.txt (line 1)) (4.16.0)
+#13 1.922 Requirement already satisfied: typing-inspection>=0.4.2 in /usr/local/lib/python3.12/site-packages (from fastapi<1,>=0.115->-r /app/requirements.txt (line 1)) (0.4.4)
+#13 1.923 Requirement already satisfied: annotated-doc>=0.0.2 in /usr/local/lib/python3.12/site-packages (from fastapi<1,>=0.115->-r /app/requirements.txt (line 1)) (0.0.5)
+#13 1.923 Requirement already satisfied: opentelemetry-api>=1.44.0 in /usr/local/lib/python3.12/site-packages (from fastapi<1,>=0.115->-r /app/requirements.txt (line 1)) (1.45.1)
+#13 1.926 Requirement already satisfied: click>=7.0 in /usr/local/lib/python3.12/site-packages (from uvicorn<1,>=0.30->-r /app/requirements.txt (line 2)) (8.5.0)
+#13 1.926 Requirement already satisfied: h11>=0.8 in /usr/local/lib/python3.12/site-packages (from uvicorn<1,>=0.30->-r /app/requirements.txt (line 2)) (0.16.0)
+#13 1.932 Requirement already satisfied: anyio in /usr/local/lib/python3.12/site-packages (from httpx<1,>=0.27->-r requirements-dev.txt (line 2)) (4.15.1)
+#13 1.968 Collecting certifi (from httpx<1,>=0.27->-r requirements-dev.txt (line 2))
+#13 1.982   Downloading certifi-2026.10.23-py3-none-any.whl.metadata (2.5 kB)
+#13 2.015 Collecting httpcore==1.* (from httpx<1,>=0.27->-r requirements-dev.txt (line 2))
+#13 2.029   Downloading httpcore-1.0.9-py3-none-any.whl.metadata (21 kB)
+#13 2.038 Requirement already satisfied: idna in /usr/local/lib/python3.12/site-packages (from httpx<1,>=0.27->-r requirements-dev.txt (line 2)) (3.20)
+#13 2.042 Requirement already satisfied: psycopg-binary==3.3.6 in /usr/local/lib/python3.12/site-packages (from psycopg[binary,pool]<4,>=3.2->-r /app/requirements.txt (line 3)) (3.3.6)
+#13 2.043 Requirement already satisfied: psycopg-pool in /usr/local/lib/python3.12/site-packages (from psycopg[binary,pool]<4,>=3.2->-r /app/requirements.txt (line 3)) (3.3.3)
+#13 2.051 Requirement already satisfied: annotated-types>=0.6.0 in /usr/local/lib/python3.12/site-packages (from pydantic>=2.9.0->fastapi<1,>=0.115->-r /app/requirements.txt (line 1)) (0.8.0)
+#13 2.052 Requirement already satisfied: pydantic-core==2.50.1 in /usr/local/lib/python3.12/site-packages (from pydantic>=2.9.0->fastapi<1,>=0.115->-r /app/requirements.txt (line 1)) (2.50.1)
+#13 2.080 Downloading httpx-0.28.1-py3-none-any.whl (73 kB)
+#13 2.106 Downloading httpcore-1.0.9-py3-none-any.whl (78 kB)
+#13 2.121 Downloading certifi-2026.10.23-py3-none-any.whl (135 kB)
+#13 2.151 Installing collected packages: certifi, httpcore, httpx
+#13 2.311 Successfully installed certifi-2026.10.23 httpcore-1.0.9 httpx-0.28.1
+#13 2.311 WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager, possibly rendering your system unusable. It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv. Use the --root-user-action option if you know what you are doing and want to suppress this warning.
+#13 2.432 
+#13 2.432 [notice] A new release of pip is available: 25.0.1 -> 26.2.2
+#13 2.432 [notice] To update, run: pip install --upgrade pip
+#13 DONE 2.6s
+
+#14 [verification 3/5] COPY tests ./tests
+#14 DONE 0.0s
+
+#15 [verification 4/5] COPY gateway ./gateway
+#15 DONE 0.0s
+
+#16 [verification 5/5] COPY scripts/verify.py ./scripts/verify.py
+#16 DONE 0.0s
+
+#17 exporting to image
+#17 exporting layers
+#17 exporting layers 0.2s done
+#17 exporting manifest sha256:9c5f3e5791d20812dbb924fb82b60edb048cde85e7d4b3d7ca5d5f9f94176739 done
+#17 exporting config sha256:a3f501fe8b264dde5232b261d546e49e073811170f4ee1053884ac1fe84fbb74 done
+#17 exporting attestation manifest sha256:d41f974184148084e2cf04065d90e1c2b89863ec26ca515b4f29683408e9d34d done
+#17 exporting manifest list sha256:a9afe62da503efa5a58ec933abfc9c977171c77e238e33e4b1d2e9dcab233a6e done
+#17 naming to docker.io/library/omnis-verify:latest done
+#17 unpacking to docker.io/library/omnis-verify:latest 0.1s done
+#17 DONE 0.3s
+
+#18 resolving provenance for metadata file
+#18 DONE 0.0s
+ Image omnis-verify Built 
+ Container omnis-db-1 Waiting 
+ Container omnis-db-1 Healthy 
+ Container omnis-verify-run-06ad8deafadd Creating 
+ Container omnis-verify-run-06ad8deafadd Created 
+test_auth_ingestion_retry_and_csv (test_api.ApiTests.test_auth_ingestion_retry_and_csv) ... /usr/local/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+  from starlette.testclient import TestClient as TestClient  # noqa
+ok
+test_combined_gateway_download_and_device_listener_isolation (test_api.ApiTests.test_combined_gateway_download_and_device_listener_isolation) ... ok
+test_laptop_gateway_lost_ack_replay_commits_once (test_api.ApiTests.test_laptop_gateway_lost_ack_replay_commits_once) ... action=setevent upstream_unavailable
+action=setevent upstream_unavailable
+ok
+test_management_auth_validation_and_version_conflicts (test_api.ApiTests.test_management_auth_validation_and_version_conflicts) ... ok
+test_matrix_wire_auth_xml_enrollment_and_biometric_discard (test_api.ApiTests.test_matrix_wire_auth_xml_enrollment_and_biometric_discard) ... ok
+test_offline_internet_reconnect_and_review_import (test_api.ApiTests.test_offline_internet_reconnect_and_review_import) ... ok
+test_auth_ingestion_retry_and_csv (test_api.PostgresApiTests.test_auth_ingestion_retry_and_csv) ... ok
+test_combined_gateway_download_and_device_listener_isolation (test_api.PostgresApiTests.test_combined_gateway_download_and_device_listener_isolation) ... ok
+test_laptop_gateway_lost_ack_replay_commits_once (test_api.PostgresApiTests.test_laptop_gateway_lost_ack_replay_commits_once) ... action=setevent upstream_unavailable
+action=setevent upstream_unavailable
+ok
+test_management_auth_validation_and_version_conflicts (test_api.PostgresApiTests.test_management_auth_validation_and_version_conflicts) ... ok
+test_matrix_wire_auth_xml_enrollment_and_biometric_discard (test_api.PostgresApiTests.test_matrix_wire_auth_xml_enrollment_and_biometric_discard) ... ok
+test_offline_internet_reconnect_and_review_import (test_api.PostgresApiTests.test_offline_internet_reconnect_and_review_import) ... ok
+test_apipa_reserved_ranges_mixed_link_and_duplicate_addresses_rejected (test_gateway.GatewayTests.test_apipa_reserved_ranges_mixed_link_and_duplicate_addresses_rejected) ... ok
+test_apipa_terminal_link_keeps_upstream_private_and_peer_restricted (test_gateway.GatewayTests.test_apipa_terminal_link_keeps_upstream_private_and_peer_restricted) ... ok
+test_config_rejects_public_wildcard_and_overlapping_endpoints (test_gateway.GatewayTests.test_config_rejects_public_wildcard_and_overlapping_endpoints) ... ok
+test_no_local_success_or_automatic_retry_on_upstream_failure (test_gateway.GatewayTests.test_no_local_success_or_automatic_retry_on_upstream_failure) ... action=updatecmd upstream_unavailable
+action=updatecmd upstream_unavailable
+action=updatecmd upstream_unavailable
+ok
+test_preserves_auth_challenge_and_offline_response (test_gateway.GatewayTests.test_preserves_auth_challenge_and_offline_response) ... ok
+test_preserves_exact_payload_query_and_server_reply (test_gateway.GatewayTests.test_preserves_exact_payload_query_and_server_reply) ... ok
+test_private_destination_and_tls_name_are_independent (test_gateway.GatewayTests.test_private_destination_and_tls_name_are_independent) ... ok
+test_rejects_admin_paths_and_invalid_auth (test_gateway.GatewayTests.test_rejects_admin_paths_and_invalid_auth) ... ok
+test_rejects_other_peers_even_with_spoofed_forwarding_headers (test_gateway.GatewayTests.test_rejects_other_peers_even_with_spoofed_forwarding_headers) ... ok
+test_rejects_oversized_payload_and_query (test_gateway.GatewayTests.test_rejects_oversized_payload_and_query) ... ok
+test_rejects_redirect_and_incomplete_upstream_reply (test_gateway.GatewayTests.test_rejects_redirect_and_incomplete_upstream_reply) ... ok
+test_strips_incoming_host_and_proxy_headers (test_gateway.GatewayTests.test_strips_incoming_host_and_proxy_headers) ... ok
+test_archive_integrity_permissions_manifest_and_repeatability (test_gateway_package.GatewayPackageTests.test_archive_integrity_permissions_manifest_and_repeatability) ... ok
+test_mac_launchers_in_space_path_preserve_config_and_propagate_errors (test_gateway_package.GatewayPackageTests.test_mac_launchers_in_space_path_preserve_config_and_propagate_errors) ... ok
+test_1500_employees_eight_punches_each (test_postgres.PostgresTests.test_1500_employees_eight_punches_each) ... ok
+test_assignment_ids_do_not_silently_merge (test_postgres.PostgresTests.test_assignment_ids_do_not_silently_merge) ... ok
+test_conflict_within_one_batch_rolls_back (test_postgres.PostgresTests.test_conflict_within_one_batch_rolls_back) ... ok
+test_conflicting_id_rolls_back_entire_batch (test_postgres.PostgresTests.test_conflicting_id_rolls_back_entire_batch) ... ok
+test_delayed_event_does_not_move_latest_punch_backwards (test_postgres.PostgresTests.test_delayed_event_does_not_move_latest_punch_backwards) ... ok
+test_device_credentials_and_no_real_matrix_claim (test_postgres.PostgresTests.test_device_credentials_and_no_real_matrix_claim) ... ok
+test_device_ids_are_safe_url_segments (test_postgres.PostgresTests.test_device_ids_are_safe_url_segments) ... ok
+test_duplicate_within_one_batch (test_postgres.PostgresTests.test_duplicate_within_one_batch) ... ok
+test_employee_directory_concurrency_and_literal_search (test_postgres.PostgresTests.test_employee_directory_concurrency_and_literal_search) ... ok
+test_employee_edit_during_sync_keeps_assignment_stale (test_postgres.PostgresTests.test_employee_edit_during_sync_keeps_assignment_stale) ... ok
+test_fingerprint_command_for_fingerprint_device_family (test_postgres.PostgresTests.test_fingerprint_command_for_fingerprint_device_family) ... ok
+test_heartbeat_and_offline_status (test_postgres.PostgresTests.test_heartbeat_and_offline_status) ... ok
+test_internet_auth_requires_tls_and_supports_changing_public_ips (test_postgres.PostgresTests.test_internet_auth_requires_tls_and_supports_changing_public_ips) ... ok
+test_matrix_event_commit_retry_conflict_and_sequence_guard (test_postgres.PostgresTests.test_matrix_event_commit_retry_conflict_and_sequence_guard) ... ok
+test_matrix_registry_authentication_and_isolation (test_postgres.PostgresTests.test_matrix_registry_authentication_and_isolation) ... ok
+test_migrations_are_idempotent_and_track_checksums (test_postgres.PostgresTests.test_migrations_are_idempotent_and_track_checksums) ... ok
+test_offline_discovery_survives_reconnect_and_duplicate_replay (test_postgres.PostgresTests.test_offline_discovery_survives_reconnect_and_duplicate_replay) ... ok
+test_offline_identity_conflicts_are_retained_without_merging (test_postgres.PostgresTests.test_offline_identity_conflicts_are_retained_without_merging) ... ok
+test_offline_import_keeps_device_face_and_punch_identity (test_postgres.PostgresTests.test_offline_import_keeps_device_face_and_punch_identity) ... ok
+test_offline_import_requires_explicit_link_and_rejects_reimport (test_postgres.PostgresTests.test_offline_import_requires_explicit_link_and_rejects_reimport) ... ok
+test_offline_reference_only_and_retained_scan_are_idempotent (test_postgres.PostgresTests.test_offline_reference_only_and_retained_scan_are_idempotent) ... ok
+test_offline_settings_share_the_user_operation_lock_and_ack_correlation (test_postgres.PostgresTests.test_offline_settings_share_the_user_operation_lock_and_ack_correlation) ... ok
+test_operation_pause_cancel_and_reconnect_uncertainty (test_postgres.PostgresTests.test_operation_pause_cancel_and_reconnect_uncertainty) ... ok
+test_pagination_and_exact_employee_filter (test_postgres.PostgresTests.test_pagination_and_exact_employee_filter) ... ok
+test_parallel_retries (test_postgres.PostgresTests.test_parallel_retries) ... ok
+test_retry_is_durable_and_keeps_original_deliveries (test_postgres.PostgresTests.test_retry_is_durable_and_keeps_original_deliveries) ... ok
+test_same_ids_on_different_devices_remain_distinct (test_postgres.PostgresTests.test_same_ids_on_different_devices_remain_distinct) ... ok
+test_stale_queued_mutation_is_not_dispatched (test_postgres.PostgresTests.test_stale_queued_mutation_is_not_dispatched) ... ok
+test_terminal_display_name_preserves_full_employee_name (test_postgres.PostgresTests.test_terminal_display_name_preserves_full_employee_name) ... ok
+test_timezone_is_required_and_normalized (test_postgres.PostgresTests.test_timezone_is_required_and_normalized) ... ok
+test_user_sync_and_enrollment_require_real_acknowledgement (test_postgres.PostgresTests.test_user_sync_and_enrollment_require_real_acknowledgement) ... ok
+test_user_sync_face_flag_follows_active_state (test_postgres.PostgresTests.test_user_sync_face_flag_follows_active_state) ... ok
+test_1500_employees_eight_punches_each (test_store.StorageTests.test_1500_employees_eight_punches_each) ... ok
+test_assignment_ids_do_not_silently_merge (test_store.StorageTests.test_assignment_ids_do_not_silently_merge) ... ok
+test_conflict_within_one_batch_rolls_back (test_store.StorageTests.test_conflict_within_one_batch_rolls_back) ... ok
+test_conflicting_id_rolls_back_entire_batch (test_store.StorageTests.test_conflicting_id_rolls_back_entire_batch) ... ok
+test_delayed_event_does_not_move_latest_punch_backwards (test_store.StorageTests.test_delayed_event_does_not_move_latest_punch_backwards) ... ok
+test_device_credentials_and_no_real_matrix_claim (test_store.StorageTests.test_device_credentials_and_no_real_matrix_claim) ... ok
+test_device_ids_are_safe_url_segments (test_store.StorageTests.test_device_ids_are_safe_url_segments) ... ok
+test_duplicate_within_one_batch (test_store.StorageTests.test_duplicate_within_one_batch) ... ok
+test_employee_directory_concurrency_and_literal_search (test_store.StorageTests.test_employee_directory_concurrency_and_literal_search) ... ok
+test_employee_edit_during_sync_keeps_assignment_stale (test_store.StorageTests.test_employee_edit_during_sync_keeps_assignment_stale) ... ok
+test_fingerprint_command_for_fingerprint_device_family (test_store.StorageTests.test_fingerprint_command_for_fingerprint_device_family) ... ok
+test_heartbeat_and_offline_status (test_store.StorageTests.test_heartbeat_and_offline_status) ... ok
+test_internet_auth_requires_tls_and_supports_changing_public_ips (test_store.StorageTests.test_internet_auth_requires_tls_and_supports_changing_public_ips) ... ok
+test_matrix_event_commit_retry_conflict_and_sequence_guard (test_store.StorageTests.test_matrix_event_commit_retry_conflict_and_sequence_guard) ... ok
+test_matrix_registry_authentication_and_isolation (test_store.StorageTests.test_matrix_registry_authentication_and_isolation) ... ok
+test_migrations_are_idempotent_and_track_checksums (test_store.StorageTests.test_migrations_are_idempotent_and_track_checksums) ... ok
+test_offline_discovery_survives_reconnect_and_duplicate_replay (test_store.StorageTests.test_offline_discovery_survives_reconnect_and_duplicate_replay) ... ok
+test_offline_identity_conflicts_are_retained_without_merging (test_store.StorageTests.test_offline_identity_conflicts_are_retained_without_merging) ... ok
+test_offline_import_keeps_device_face_and_punch_identity (test_store.StorageTests.test_offline_import_keeps_device_face_and_punch_identity) ... ok
+test_offline_import_requires_explicit_link_and_rejects_reimport (test_store.StorageTests.test_offline_import_requires_explicit_link_and_rejects_reimport) ... ok
+test_offline_reference_only_and_retained_scan_are_idempotent (test_store.StorageTests.test_offline_reference_only_and_retained_scan_are_idempotent) ... ok
+test_offline_settings_share_the_user_operation_lock_and_ack_correlation (test_store.StorageTests.test_offline_settings_share_the_user_operation_lock_and_ack_correlation) ... ok
+test_operation_pause_cancel_and_reconnect_uncertainty (test_store.StorageTests.test_operation_pause_cancel_and_reconnect_uncertainty) ... ok
+test_pagination_and_exact_employee_filter (test_store.StorageTests.test_pagination_and_exact_employee_filter) ... ok
+test_parallel_retries (test_store.StorageTests.test_parallel_retries) ... ok
+test_retry_is_durable_and_keeps_original_deliveries (test_store.StorageTests.test_retry_is_durable_and_keeps_original_deliveries) ... ok
+test_same_ids_on_different_devices_remain_distinct (test_store.StorageTests.test_same_ids_on_different_devices_remain_distinct) ... ok
+test_stale_queued_mutation_is_not_dispatched (test_store.StorageTests.test_stale_queued_mutation_is_not_dispatched) ... ok
+test_terminal_display_name_preserves_full_employee_name (test_store.StorageTests.test_terminal_display_name_preserves_full_employee_name) ... ok
+test_timezone_is_required_and_normalized (test_store.StorageTests.test_timezone_is_required_and_normalized) ... ok
+test_user_sync_and_enrollment_require_real_acknowledgement (test_store.StorageTests.test_user_sync_and_enrollment_require_real_acknowledgement) ... ok
+test_user_sync_face_flag_follows_active_state (test_store.StorageTests.test_user_sync_face_flag_follows_active_state) ... ok
+
+----------------------------------------------------------------------
+Ran 90 tests in 15.814s
+
+OK
+{"status":"ok","matrix_adapter":"push_pilot","matrix_hardware_verified":false}

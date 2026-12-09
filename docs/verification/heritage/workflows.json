@@ -1,0 +1,14 @@
+{
+  "database": "temporary PostgreSQL schema",
+  "physical_device_commands": false,
+  "checks": [
+    "deep-link login preserves requested page",
+    "create/edit/save/reopen use dedicated URLs and persist to PostgreSQL",
+    "status refresh preserves unsaved edits",
+    "stale edits show inline conflict and explicit reload without losing draft",
+    "guided assignment/sync/capture gates and failure/success display with simulated device client",
+    "separate views, URL navigation and browser back",
+    "mobile navigation/layout and direct editor reload/login",
+    "logout clears profile fields and passwords; no persistent token storage or JavaScript errors"
+  ]
+}

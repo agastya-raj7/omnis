@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+data/
+.env
+backups/
+node_modules/
+devdb/
+*.dump
+*.credentials.json
+*.sqlite3
+.pytest_cache/

@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the Omnis dependency check on the 1st of every month
+
+[Timer]
+OnCalendar=*-*-01 10:00:00 Asia/Kolkata
+Persistent=true
+RandomizedDelaySec=15min
+
+[Install]
+WantedBy=timers.target

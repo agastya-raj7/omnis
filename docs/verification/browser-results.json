@@ -1,0 +1,41 @@
+{
+  "run": "20261027T111635",
+  "device": "vm-pilot-20261027T111635",
+  "browser": "156.0.8078.4",
+  "empty_devices": true,
+  "empty_punches": true,
+  "ingestion": {
+    "accepted": 12000,
+    "duplicates": 0,
+    "seconds": 2.522
+  },
+  "retry": {
+    "accepted": 0,
+    "duplicates": 12000,
+    "seconds": 6.425
+  },
+  "batch_ms": {
+    "median": 255.59,
+    "p95": 278.68,
+    "max": 281.68
+  },
+  "checks": [
+    "invalid authentication",
+    "valid authentication",
+    "empty states",
+    "UI simulator registration",
+    "never seen / online / offline",
+    "heartbeat",
+    "12000 PostgreSQL/HTTP punches",
+    "12000 duplicate retries",
+    "pagination without overlaps",
+    "exact device filter",
+    "exact employee filter",
+    "filtered CSV",
+    "5000-row CSV cap",
+    "logout clears credential display",
+    "no browser persistent credential storage",
+    "desktop and mobile page width",
+    "no uncaught JavaScript errors"
+  ]
+}

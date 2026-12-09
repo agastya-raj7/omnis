@@ -1,0 +1,10 @@
+{
+  "verified_at": "2026-10-28T04:32:49.882628+00:00",
+  "device_id": "matrix-argo-face-01",
+  "employee_id": "ppm0001",
+  "terminal_user_id": "tt0001",
+  "face_flag_before": 0,
+  "face_flag_after": 1,
+  "identity_and_other_checked_fields_preserved": true,
+  "biometric_data_fetched": false
+}

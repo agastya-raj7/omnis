@@ -1,0 +1,107 @@
+[
+  {
+    "violations": [],
+    "incomplete": [
+      "color-contrast"
+    ],
+    "page": "login desktop"
+  },
+  {
+    "violations": [],
+    "incomplete": [
+      "color-contrast"
+    ],
+    "page": "overview 1440"
+  },
+  {
+    "violations": [],
+    "incomplete": [
+      "color-contrast"
+    ],
+    "page": "employees 1440"
+  },
+  {
+    "violations": [],
+    "incomplete": [
+      "color-contrast"
+    ],
+    "page": "profile 1440"
+  },
+  {
+    "violations": [],
+    "incomplete": [
+      "color-contrast"
+    ],
+    "page": "terminals 1440"
+  },
+  {
+    "violations": [],
+    "incomplete": [
+      "color-contrast"
+    ],
+    "page": "enrolment 1440"
+  },
+  {
+    "violations": [],
+    "incomplete": [
+      "color-contrast"
+    ],
+    "page": "offline 1440"
+  },
+  {
+    "violations": [],
+    "incomplete": [
+      "color-contrast"
+    ],
+    "page": "punches 1440"
+  },
+  {
+    "violations": [],
+    "incomplete": [
+      "color-contrast"
+    ],
+    "page": "overview 390"
+  },
+  {
+    "violations": [],
+    "incomplete": [
+      "color-contrast"
+    ],
+    "page": "employees 390"
+  },
+  {
+    "violations": [],
+    "incomplete": [
+      "color-contrast"
+    ],
+    "page": "profile 390"
+  },
+  {
+    "violations": [],
+    "incomplete": [
+      "color-contrast"
+    ],
+    "page": "terminals 390"
+  },
+  {
+    "violations": [],
+    "incomplete": [
+      "color-contrast"
+    ],
+    "page": "enrolment 390"
+  },
+  {
+    "violations": [],
+    "incomplete": [
+      "color-contrast"
+    ],
+    "page": "offline 390"
+  },
+  {
+    "violations": [],
+    "incomplete": [
+      "color-contrast"
+    ],
+    "page": "punches 390"
+  }
+]

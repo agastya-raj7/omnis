@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Omnis</title>
+  <rect width="64" height="64" rx="12" fill="#282019"/>
+  <circle cx="32" cy="32" r="24" fill="none" stroke="#d7ad69" stroke-width="2"/>
+  <path d="M32 5v7m0 40v7M5 32h7m40 0h7" fill="none" stroke="#d7ad69" stroke-width="2"/>
+  <path d="m32 13 5 14 14 5-14 5-5 14-5-14-14-5 14-5Z" fill="#d7ad69"/>
+  <path d="m32 13 5 14-5 5Zm0 19 5 5-5 14Z" fill="#f8e4bd"/>
+  <circle cx="32" cy="32" r="3" fill="#282019"/>
+</svg>

@@ -1,0 +1,18 @@
+{
+  "database": "isolated PostgreSQL schema; removed after test",
+  "checks": [
+    "empty directory",
+    "create employee",
+    "edit employee",
+    "employee search",
+    "Matrix registration",
+    "paused command rejection",
+    "employee assignment",
+    "enable/pause commands",
+    "queue/cancel user sync",
+    "ARGO FACE fingerprint rejection",
+    "logout clears directory and one-time PUSH password",
+    "desktop/mobile layout",
+    "no uncaught JavaScript errors"
+  ]
+}

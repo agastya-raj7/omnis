@@ -1,0 +1,13 @@
+{
+  "views": 15,
+  "violations": [],
+  "viewport_widths": [
+    1440,
+    768,
+    390,
+    320
+  ],
+  "keyboard_skip": "passed",
+  "reduced_motion": "passed",
+  "logout_clears_overview": "passed"
+}
