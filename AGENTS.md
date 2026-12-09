@@ -101,3 +101,11 @@ Obtain model, firmware, admin access, applicable vendor DAPI/PUSH documentation 
 - All four terminals switched to connection_mode=internet (server moved to 192.168.10.2/30 on 2026-12-05; tunnel now -> nginx 127.0.0.1:8081 -> matrix service).
 - Get Credential (cmd 3) on face-02 (ARGO FACEE V01R22.01) was refused (status 0, no extra reply fields) for cred-type 4, 5, 6, 7 with face-no 0, cred-type 6 with face-no 1, without face-no, and with format=1. Conclusion: this firmware does not export face templates over the third-party PUSH API. Not yet tried: FACE200T V01R26.02 (LC- 2) as the source.
 - Read-only capability test on LC- 2 (face-04, FACE200T V01R26.02) with PMI-0230 (face enrolled there 2026-12-08): cmd 3 refused (status 0) for cred-type 6 (face-no 0 and 1), 5, 4, 7. No face_copies row, nothing relayed or stored. Conclusion: neither model exports faces over the third-party PUSH API; face copy is blocked pending Matrix support/firmware.
+
+## 2026-12-09 — Face export found via COSEC Device API (read-only tests by the user's local Claude, on the office LAN)
+- LC- 2 (FACE200T V01R26.02, now 192.168.5.216) serves `/device.cgi/...` with HTTP Digest, user `admin` (web admin password).
+- `credential?action=get&user-id=<id>&type=5&face-index=<n>` -> face TEMPLATE, `binary/octet-stream`, `attachment; filename=FaceTemplate;size=2048` (stable across reads). `face-index` beyond enrolled count -> `Response-Code=19`.
+- `credential?action=get&user-id=<id>&type=6&face-index=<n>` -> face IMAGE, JPEG (`filename=FaceImage.jpg`, ~54 KB).
+- type=2 = cards; types 1,3,4,7-10 invalid on this model; `face-no` is not a valid parameter here.
+- Not yet tested: OFBA - 1 (FACEE V01R22.01) reads; `action=set` syntax; cross-model compatibility. Omnis server cannot reach terminals (Sophos proxy intercepts 192.168.10.2 -> LAN); a firewall rule or LAN relay is required.
+- Web admin uses POST /cgi-bin/submit with AES-encrypted login; no face export/import there. Identification-server page has "Auto Send Enrolled Template".
