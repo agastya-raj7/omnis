@@ -292,6 +292,16 @@ class ApiTests(unittest.TestCase):
             sent=device.get('/matrix/push/getcmd',params=id2,headers=auth2).text
             self.assertIn(f'<data-1>{encoded}</data-1>',sent); self.assertNotIn('<data-2>',sent); self.assertIn('<face-no>1</face-no>',sent)
             device.get('/matrix/push/updatecmd',params={**id2,'cmd-id':'4','status':'1','user-id':'T001'},headers=auth2)
+            # Remove the face from matrix-2 over PUSH (cmd 2, cred-type 4): profile shows it gone after the ACK.
+            removal=self.client.post('/api/face-removals',headers=self.auth,json={'employee_id':'E1','device_id':'matrix-2'})
+            self.assertEqual(removal.status_code,200,removal.text); self.assertEqual(removal.json()['route'],'push')
+            cmd=device.get('/matrix/push/getcmd',params=id2,headers=auth2).text
+            for tag in ('<cmd-id>2</cmd-id>','<cred-type>4</cred-type>','<user-id>T001</user-id>'):
+                self.assertIn(tag,cmd)
+            self.assertIn('<status>1</status>',device.get('/matrix/push/updatecmd',params={**id2,'cmd-id':'2','status':'1','user-id':'T001'},headers=auth2).text)
+            terminals=self.client.get('/api/employees',headers=self.auth).json()['items'][0]['terminals']
+            self.assertEqual({t['device_id']:t['enrolled'] for t in terminals}['matrix-2'],[])
+            self.assertEqual(self.client.post('/api/face-removals',headers=self.auth,json={'employee_id':'E1','device_id':'matrix-2','x':1}).status_code,400)
             # Stored-face write (no face_copies row): data in the queued parameters is sent once, then stripped.
             from attendance.store import Store, now
             store=Store(os.environ['DATABASE_URL'].removeprefix('sqlite:///'))
@@ -375,6 +385,17 @@ class ApiTests(unittest.TestCase):
                 store.run_direct_face_steps()
             copy=self.client.get('/api/face-copies',headers=self.auth,params={'employee_id':'E1'}).json()[0]
             self.assertEqual(copy['state'],'failed'); self.assertIn('response 6',copy['result'])
+            # Direct removal: delete, then wait until the terminal reports no faces.
+            state={'n':2}
+            def delete_faces(self_api,user): state['n']=0; return 0
+            def count(self_api,user): return state['n']
+            with mock_patch.object(faces.DeviceAPI,'delete_faces',delete_faces), mock_patch.object(faces.DeviceAPI,'template_count',count):
+                removed=self.client.post('/api/face-removals',headers=self.auth,json={'employee_id':'E1','device_id':'matrix-2'})
+            self.assertEqual(removed.json(),{'state':'succeeded','route':'direct'})
+            terminals=self.client.get('/api/employees',headers=self.auth).json()['items'][0]['terminals']
+            self.assertNotIn('face',{t['device_id']:t['enrolled'] for t in terminals}['matrix-2'])
+            with mock_patch.object(faces.DeviceAPI,'delete_faces',lambda self_api,user: 7):
+                self.assertEqual(self.client.post('/api/face-removals',headers=self.auth,json={'employee_id':'E1','device_id':'matrix-2'}).status_code,409)
         # Deleting the employee removes their stored faces.
         self.assertEqual(self.client.post('/api/employees/E1/delete',headers=self.auth,json={'confirm':'E1'}).status_code,200)
         with store.connect() as db:

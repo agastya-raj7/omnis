@@ -92,10 +92,15 @@ class Management:
                           f'JOIN devices d ON d.id=ed.device_id WHERE ed.employee_id IN ({marks}){scope} ORDER BY d.name,ed.device_id',
                           (*by_id, *scope_params)).fetchall()
         enrolled = {}
-        for row in db.execute("SELECT DISTINCT employee_id,device_id,kind FROM device_operations WHERE state='succeeded' "
-                              f"AND kind NOT IN ('user_sync','face_read') AND employee_id IN ({marks})", tuple(by_id)).fetchall():
-            credential = 'face' if row['kind'] == 'face_write' else row['kind'].removeprefix('enroll_')
+        for row in db.execute("SELECT employee_id,device_id,kind FROM device_operations WHERE state='succeeded' "
+                              f"AND kind NOT IN ('user_sync','face_read') AND employee_id IN ({marks}) ORDER BY updated_at,id",
+                              tuple(by_id)).fetchall():
             found = enrolled.setdefault((row['employee_id'], row['device_id']), [])
+            if row['kind'] == 'face_delete':
+                if 'face' in found:
+                    found.remove('face')
+                continue
+            credential = 'face' if row['kind'] == 'face_write' else row['kind'].removeprefix('enroll_')
             if credential not in found:
                 found.append(credential)
         for row in rows:
@@ -619,6 +624,64 @@ class Management:
                 self._face_copy_dispatch_write(db, dict(db.execute('SELECT * FROM face_copies WHERE id=?', (copy_id,)).fetchone()), moment)
         state = 'writing' if use_library else 'reading'
         return {'id': copy_id, 'state': state, 'read_operation': operation or None, 'read_route': read_route, 'write_route': routes['target']}
+
+    def remove_face(self, payload):
+        """Remove all of a person's faces from one terminal: Device API when reachable, else PUSH cmd 2 cred-type 4."""
+        from .store import now
+        only(payload, ('employee_id', 'device_id'))
+        employee_id = identifier(payload.get('employee_id'), 'Employee ID')
+        device_id = identifier(payload.get('device_id'), 'Terminal ID')
+        with self.connect() as db:
+            self._lock(db, device_id)
+            device = db.execute('SELECT * FROM matrix_devices WHERE device_id=?', (device_id,)).fetchone()
+            if not device:
+                raise NotFound('Matrix terminal not found')
+            if device['device_type'] != 8:
+                raise ValueError('Only ARGO FACE terminals hold faces')
+            employee = db.execute('SELECT * FROM employees WHERE id=?', (employee_id,)).fetchone()
+            if not employee:
+                raise NotFound('Employee not found')
+            assigned = db.execute('SELECT * FROM employee_devices WHERE device_id=? AND employee_id=?', (device_id, employee_id)).fetchone()
+            if not assigned or assigned['sync_state'] != 'succeeded':
+                raise Conflict('This person is not on that terminal')
+            if db.execute("SELECT 1 FROM face_copies WHERE employee_id=? AND state IN ('reading','writing')", (employee_id,)).fetchone():
+                raise Conflict('A face copy for this person is running; wait for it to finish')
+            direct = bool(db.execute('SELECT 1 FROM matrix_device_api WHERE device_id=?', (device_id,)).fetchone())
+            if not direct:
+                if not device['commands_enabled']:
+                    raise Conflict('Turn on “Allow Omnis to send changes” for this terminal first')
+                if self._pending_device_operation(db, device_id)[0]:
+                    raise Conflict('The terminal has an unfinished operation; wait for it first')
+                operation, moment = secrets.token_hex(16), now()
+                params = {'cmd-id': 2, 'user-id': assigned['terminal_user_id'], 'cred-type': 4}
+                db.execute('INSERT INTO device_operations(id,device_id,employee_id,kind,state,parameters,employee_version,created_at,updated_at) '
+                           'VALUES(?,?,?,?,?,?,?,?,?)', (operation, device_id, employee_id, 'face_delete', 'queued', json.dumps(params),
+                                                         employee['device_version'], moment, moment))
+                self._audit(db, 'face.remove_queued', device_id, f'{employee_id} ({operation})')
+                return {'state': 'queued', 'route': 'push', 'operation': operation}
+            api, user, version = self._device_api(db, device_id), assigned['terminal_user_id'], employee['device_version']
+        import time as _time
+        code, remaining = api.delete_faces(user), None
+        if code == 0:
+            for _ in range(10):
+                _time.sleep(2)
+                remaining = api.template_count(user)
+                if remaining == 0:
+                    break
+        ok = code == 0 and remaining == 0
+        moment = now()
+        result = {'device_status': int(ok), 'route': 'device_api'}
+        if not ok:
+            result['reason'] = f'response {code}' if code != 0 else f'{remaining} face(s) still present'
+        with self.connect() as db:
+            db.execute('INSERT INTO device_operations(id,device_id,employee_id,kind,state,parameters,employee_version,result,created_at,updated_at) '
+                       'VALUES(?,?,?,?,?,?,?,?,?,?)', (secrets.token_hex(16), device_id, employee_id, 'face_delete',
+                                                      'succeeded' if ok else 'failed', json.dumps({'route': 'device_api'}), version,
+                                                      json.dumps(result), moment, moment))
+            self._audit(db, 'face.removed' if ok else 'face.remove_failed', device_id, f"{employee_id}: {result.get('reason', 'all faces removed')}")
+        if not ok:
+            raise Conflict('The terminal did not confirm the removal: ' + result['reason'])
+        return {'state': 'succeeded', 'route': 'direct'}
 
     def face_copies(self, employee_id):
         identifier(employee_id, 'Employee ID')

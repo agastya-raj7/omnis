@@ -842,11 +842,13 @@ async function loadProfileAssignments(id, generation = navigation) {
 }
 // Face status per assigned terminal, from Omnis capture commands (operations are newest first).
 function faceStatus(assignment, operations) {
-  const ops = operations.filter(o => o.device_id === assignment.device_id && ['enroll_face', 'face_write'].includes(o.kind));
+  const ops = operations.filter(o => o.device_id === assignment.device_id && ['enroll_face', 'face_write', 'face_delete'].includes(o.kind));
   const done = ops.find(o => o.state === 'succeeded'), latest = ops[0];
-  if (latest && ['queued', 'sent'].includes(latest.state)) return {word: 'Capturing…', tone: 'info', op: latest};
+  if (latest && ['queued', 'sent'].includes(latest.state)) return {word: latest.kind === 'face_delete' ? 'Removing…' : 'Capturing…', tone: 'info', op: latest};
   if (latest?.state === 'uncertain') return {word: 'Result unclear', tone: 'warn', op: latest, note: 'The terminal did not confirm the result. Check it on the Face enrolment page.'};
-  if (done) return {word: 'Registered', tone: 'ok', op: done, registered: true};
+  if (done?.kind === 'face_delete') return {word: 'Not registered', tone: 'warn', op: done, removed: true};
+  if (done) return {word: 'Registered', tone: 'ok', op: done, registered: true,
+    note: latest?.kind === 'face_delete' && latest.state === 'failed' ? 'The last removal failed; the face is still on the terminal.' : null};
   if (latest?.state === 'failed') return {word: 'Last capture failed', tone: 'bad', op: latest};
   if (assignment.sync_state !== 'succeeded') return {word: 'Not registered', tone: '', note: 'Add the person to this terminal first, then capture the face.'};
   return {word: 'Not registered', tone: 'warn'};
@@ -888,7 +890,7 @@ function renderProfileFace(id, rows, operations, copies = [], library = []) {
   for (const [a, s] of statuses) {
     const copied = s.op?.kind === 'face_write';
     const when = s.op ? h('span', {class: 'face-when', title: stampSec(s.op.updated_at)},
-      `${s.registered ? (copied ? 'Copied' : 'Captured') : s.tone === 'bad' ? 'Tried' : 'Started'} ${relTime(s.op.updated_at)}`) : null;
+      `${s.removed ? 'Removed' : s.registered ? (copied ? 'Copied' : 'Captured') : s.tone === 'bad' ? 'Tried' : 'Started'} ${relTime(s.op.updated_at)}`) : null;
     const copy = copies.find(c => c.target_device === a.device_id);
     let copyNote = null, copyButton = null;
     if (copy && ['reading', 'writing'].includes(copy.state)) copyNote = h('span', {}, `Copying face from ${copy.source_name}… (${copy.state === 'reading' ? 'reading' : 'sending to this terminal'})`);
@@ -911,11 +913,18 @@ function renderProfileFace(id, rows, operations, copies = [], library = []) {
         await loadProfileAssignments(id);
       });
     }
+    const removeButton = s.registered && !running && can('faces.copy') ? busyButton(h('button', {type: 'button', class: 'btn small ghost',
+      title: `Delete this person’s face from ${a.device_name}. Other terminals and the stored photo are not affected.`}, icon('trash'), 'Remove face'), async () => {
+      if (!window.confirm(`Remove ${field('name').value || id}’s face from ${a.device_name}? They will not be recognised there until a face is captured or copied again.`)) return;
+      const r = await send('/api/face-removals', {employee_id: id, device_id: a.device_id});
+      toast(r.state === 'succeeded' ? `Face removed from ${a.device_name}.` : `Removing the face from ${a.device_name}. This takes a few seconds while the terminal is online.`);
+      await loadProfileAssignments(id);
+    }) : null;
     const action = !can('enrolment.run') ? null : s.registered ? navLink('Recapture', `/enrolment?${params({employee: id, device: a.device_id})}`, 'btn small ghost')
       : navLink('Capture face', `/enrolment?${params({employee: id, device: a.device_id})}`, copyButton ? 'btn small' : 'btn small primary');
     list.append(h('li', {}, h('div', {class: 'al-name'}, h('strong', {}, a.device_name), when, s.note ? h('span', {}, s.note) : null, copyNote),
       s.registered ? h('span', {class: 'chip ok'}, icon('check'), copied ? 'Registered · copied' : 'Registered') : pill(copyNote && running ? 'Copying…' : s.word, copyNote && running ? 'info' : s.tone),
-      s.tone === 'info' ? null : copyButton, s.tone === 'info' ? null : action));
+      s.tone === 'info' ? null : copyButton, s.tone === 'info' ? null : action, s.tone === 'info' ? null : removeButton));
   }
 }
 $('employee-form').addEventListener('submit', async event => {

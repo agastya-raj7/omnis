@@ -137,6 +137,11 @@ class DeviceAPI:
                 count += 1
         return count
 
+    def delete_faces(self, user_id):
+        """Remove ALL of the user's faces (templates + photos). Completes asynchronously on the terminal."""
+        headers, body = self._call(f'/device.cgi/credential?action=delete&user-id={self._user(user_id)}&type=5')
+        return self.response_code(body)
+
     def add_photo(self, user_id, jpeg):
         if not is_jpeg(jpeg) or len(jpeg) > MAX_PHOTO:
             raise ValueError('Only JPEG face photos up to 200 KB can be written')

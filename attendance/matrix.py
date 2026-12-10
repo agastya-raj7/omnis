@@ -24,7 +24,7 @@ EVENT_KEYS = IDENTITY | {'seq-no', 'evt_id', 'date-dd', 'date-mm', 'date-yyyy', 
 ACK_KEYS = IDENTITY | {'status', 'cmd-id', 'config-id', 'user-id', 'face-no', 'finger-no', 'palm-no', 'card-1', 'card-2',
                        'cred-type', 'format'}
 FACE_OPERATIONS = ('face_read', 'face_write')
-COMMAND_IDS = {'face_read': 3, 'face_write': 4}
+COMMAND_IDS = {'face_read': 3, 'face_write': 4, 'face_delete': 2}
 
 # Face copy relay: template data read from one terminal waits here, in this process's memory
 # only, until the target terminal fetches it. It is never written to the database, disk or logs.
@@ -223,7 +223,7 @@ class MatrixStorage:
             if action in ('updatecmd', 'updateconfig'):
                 key = 'config-id' if action == 'updateconfig' else 'cmd-id'
                 received_id = integer(fields, key, 1, 22)
-                if received_id not in ((4, 10) if action == 'updateconfig' else (1, 3, 4)):
+                if received_id not in ((4, 10) if action == 'updateconfig' else (1, 2, 3, 4)):
                     raise ValueError('Unsupported acknowledgement')
                 expected_id = ((4 if setting_operation else 10) if action == 'updateconfig'
                                else COMMAND_IDS.get(operation['kind'], 1) if operation else 1)

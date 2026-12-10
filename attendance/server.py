@@ -620,6 +620,11 @@ def create_app(device_only=False):
         db.require_employee_scope(employee_id)
         return db.face_copies(employee_id)
 
+    @app.post('/api/face-removals', dependencies=[Depends(need('faces.copy'))])
+    def remove_face(body=Depends(payload), db=Depends(store)):
+        db.require_device_scope(str(body[0].get('device_id', ''))); db.require_employee_scope(str(body[0].get('employee_id', '')))
+        return db.remove_face(body[0])
+
     @app.get('/api/face-library', dependencies=[Depends(need('faces.copy'))])
     def face_library(employee_id: str, db=Depends(store)):
         db.require_employee_scope(employee_id)
