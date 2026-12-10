@@ -109,3 +109,10 @@ Obtain model, firmware, admin access, applicable vendor DAPI/PUSH documentation 
 - type=2 = cards; types 1,3,4,7-10 invalid on this model; `face-no` is not a valid parameter here.
 - Not yet tested: OFBA - 1 (FACEE V01R22.01) reads; `action=set` syntax; cross-model compatibility. Omnis server cannot reach terminals (Sophos proxy intercepts 192.168.10.2 -> LAN); a firewall rule or LAN relay is required.
 - Web admin uses POST /cgi-bin/submit with AES-encrypted login; no face export/import there. Identification-server page has "Auto Send Enrolled Template".
+
+## 2026-12-10: COSEC Device API face WRITE works (LC-2, FACE200T V01R26.02)
+- LC-2 now on office LAN 192.168.4.177, Omnis connection_mode=lan (temporary, plain HTTP to 192.168.10.2:8090). Sophos rules added by IT: 192.168.4.177->192.168.10.2 TCP 8090, and 192.168.10.2->192.168.4.177 TCP 80 (no proxy/captive portal). Omnis can now call the Device API directly.
+- `POST /device.cgi/credential?action=set&user-id=<id>&type=5` with the 2048-byte template as the raw body (application/octet-stream, Digest admin) -> `Response-Code=0`. The template is APPENDED as the next face slot (slot 2 appeared, byte-identical to slot 1); slot 1 untouched; photo (type=6) not created for the new slot.
+- Slot parameters are rejected on set: face-index, face-no, index, template-index, face-template-index, face-idx, face -> `Request Failed: Invalid Command`.
+- Untested: type=6 (JPEG) set; delete syntax; whether a FACEE (V01R22) template is accepted/recognised on FACE200T; physical recognition from a copied template alone.
+- Test used only the owner's own user PMI-1698. No biometric bytes stored or logged (sizes/SHA prefixes only).
