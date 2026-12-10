@@ -32,6 +32,38 @@ def is_jpeg(data):
     return isinstance(data, (bytes, bytearray)) and len(data) > 200 and data[:3] == b'\xff\xd8\xff'
 
 
+def decode_photo(value):
+    """Face image from a PUSH data-N value (base64 per the guide; tolerate url-safe, missing padding, hex)."""
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value) if is_jpeg(value) else None
+    text = re.sub(r'\s', '', str(value))
+    candidates = []
+    if re.fullmatch(r'[0-9A-Fa-f]+', text) and len(text) % 2 == 0:
+        candidates.append(lambda: bytes.fromhex(text))
+    padded = text + '=' * (-len(text) % 4)
+    candidates += [lambda: base64.b64decode(padded), lambda: base64.urlsafe_b64decode(padded)]
+    for decode in candidates:
+        try:
+            data = decode()
+        except (ValueError, TypeError):
+            continue
+        if is_jpeg(data):
+            return data
+    return None
+
+
+def describe(value):
+    """Non-biometric shape of a value for diagnostics: length, alphabet, decoded file signature."""
+    text = re.sub(r'\s', '', str(value))
+    alphabet = 'hex' if re.fullmatch(r'[0-9A-Fa-f]*', text) else 'base64' if re.fullmatch(r'[A-Za-z0-9+/=]*', text) else \
+        'base64url' if re.fullmatch(r'[A-Za-z0-9_=-]*', text) else 'other'
+    try:
+        head = base64.b64decode(text[:8] + '=' * (-len(text[:8]) % 4))[:3].hex()
+    except (ValueError, TypeError):
+        head = '?'
+    return f'len={len(text)} alphabet={alphabet} b64head={head}'
+
+
 class FaceVault:
     def __init__(self, server_secret):
         from cryptography.fernet import Fernet

@@ -249,7 +249,7 @@ class ApiTests(unittest.TestCase):
             for tag in ('<cmd-id>3</cmd-id>','<cred-type>4</cred-type>','<format>1</format>','<user-id>T001</user-id>'):
                 self.assertIn(tag,read)
             reply=(f'<update-cmd><device-type>8</device-type><serial-no>{serials["matrix-1"]}</serial-no><cmd-id>3</cmd-id>'
-                   f'<status>1</status><user-id>T001</user-id><face-no>1</face-no><new-field>x</new-field><data-1>{encoded}</data-1></update-cmd>').encode()
+                   f'<status>1</status><user-id>T001</user-id><face-no>1</face-no><new-field>x</new-field><data><data-1>{encoded}</data-1></data></update-cmd>').encode()  # real ARGO FACE nesting
             ack=device.post('/matrix/push/updatecmd',content=reply,headers={**auth1,'Content-Type':'application/xml'})
             self.assertIn('<status>1</status>',ack.text)
             copy=self.client.get(url,headers=self.auth,params={'employee_id':'E1'}).json()[0]

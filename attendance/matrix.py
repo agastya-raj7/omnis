@@ -17,7 +17,7 @@ import xml.etree.ElementTree as ET
 from urllib.parse import parse_qsl
 from zoneinfo import ZoneInfo
 from .errors import Conflict
-from .faces import is_jpeg
+from .faces import decode_photo, describe
 
 IDENTITY = {'device-type', 'serial-no'}
 EVENT_KEYS = IDENTITY | {'seq-no', 'evt_id', 'date-dd', 'date-mm', 'date-yyyy', 'time-hh', 'time-mm', 'time-ss'} | {f'field-{i}' for i in range(1, 6)}
@@ -134,13 +134,14 @@ class MatrixStorage:
         if not copy:
             return
         photos = []
-        for key in sorted((k for k in secret if k.startswith('data')), key=lambda k: int(re.sub(r'\D', '', k) or 0)):
-            try:
-                photo = base64.b64decode(re.sub(r'\s', '', secret[key]), validate=True)
-            except (ValueError, TypeError):
-                continue
-            if is_jpeg(photo):
+        for key in sorted(secret, key=lambda k: (not k.startswith('data'), int(re.sub(r'\D', '', k) or 0), k)):
+            photo = decode_photo(secret[key])
+            if photo:
                 photos.append(photo)
+        if success and not photos:
+            import logging
+            logging.getLogger('uvicorn.error').warning('Face read %s: no JPEG found; parts=%s', operation['id'][:8],
+                '; '.join(f'{k}: {describe(v)}' for k, v in secret.items()) or 'none')
         if not success or not photos:
             why = ('the source terminal refused the request' if not success else 'the source terminal sent no face data')
             self._face_copy_finish(db, operation['id'], 'failed', f"Read failed: {why} (cred-type {params['cred-type']})", moment)
@@ -406,7 +407,12 @@ def mount_protocol(app, store, lan_networks=None, throttle=None):
                     raise ValueError('Invalid device XML')
                 for element in root:
                     if element.tag == 'data' or element.tag.startswith('data-') or element.tag == 'compressed-palm-1':
-                        secret[element.tag] = element.text or ''  # Relayed for face copy only; never stored or logged.
+                        # Biometric parts: only the face library (encrypted) keeps face photos; never logged.
+                        # ARGO FACE nests face images inside <data> (e.g. <data><data-1>..</data-1></data>).
+                        for child in list(element):
+                            secret[f'{element.tag}/{child.tag}'] = child.text or ''
+                        if (element.text or '').strip() or not len(element):
+                            secret[element.tag] = element.text or ''
                         continue
                     if element.tag in fields and fields[element.tag] != (element.text or ''):
                         raise ValueError('Conflicting device field')
