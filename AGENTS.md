@@ -131,3 +131,10 @@ Obtain model, firmware, admin access, applicable vendor DAPI/PUSH documentation 
 - Implication: copying by photo should be independent of model-specific template formats (FACEE V01R22 <-> FACE200T V01R26 still to be proven on hardware). Library should store photo + template; write photo for cross-model, template (or photo) for same-model.
 - Quirk: when a user has no real photo, `type=6` can return the TEMPLATE bytes labelled FaceImage.jpg (2048 bytes, not ffd8). Always check the JPEG magic (ff d8) before treating type=6 as a photo. Sending that to set type=6 -> Response-Code=6 (rejected).
 - Event code 405 appears on the terminal when credentials change via API.
+
+## 2026-12-10: Official Matrix docs found (user's COSECCENTRA_V21R01_31Mar2025.zip, API Files_V21R01/)
+- "COSEC DEVICES API GUIDE.pdf" (Device API) confirms: credential?action=set|get|delete, type 5=face template, 6=face image (jpg only, max 200 KB, one image per set, POST raw data); face-index only on get; userphoto?action=get|set|delete is a separate display photo.
+- "COSEC DEVICES PUSH API GUIDE.pdf" (Third Party PUSH, ARGO FACE V01R22+): cmd 3 Get Credential / cmd 4 Set Credential DO support faces: cred-type=4 (Face), face-no (0=all, 1..30), data-1..data-30 = FACE IMAGES base64, and `format=1` (xml) is MANDATORY for face (without it the device fails the command). Also cmd 8/9 Get/Set User Photo (display photo, max 50 KB).
+- Why earlier PUSH face attempts failed: Omnis copy_face read params had no `format`; the 2026-12-10 PUSH write test sent the 2048-byte TEMPLATE (not a JPEG) without format.
+- Read-only test 2026-12-10 ~06:50 UTC, PMI-1698, cmd 3 cred-type 4 format 1: OFBA - 1 (FACEE V01R22, internet mode, peer 103.247.7.247) -> SUCCESS, 1 face image (data_parts=1), discarded (no face_copies row). LC- 2 (FACE200T V01R26) -> status 0 for face-no 0 and 1 (guide only lists ARGO FACE V01R22; FACE200T PUSH face support unclear). LC-2 still works via Device API.
+- Implication: internet-only FACEE terminals CAN give faces to Omnis over PUSH (no relay). Untested: PUSH cmd 4 face IMAGE write (cred-type 4, format 1, base64 JPEG) to FACEE.
