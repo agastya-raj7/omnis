@@ -14,7 +14,7 @@ class ApiTests(unittest.TestCase):
         from fastapi.testclient import TestClient
         from attendance.server import create_app
         self.temp = tempfile.TemporaryDirectory()
-        self.env = patch.dict(os.environ, {'ADMIN_TOKEN':'a'*64,'DATABASE_URL':self.database_url(),'OMNIS_TOKEN_API':'1'})
+        self.env = patch.dict(os.environ, {'ADMIN_TOKEN':'a'*64,'DATABASE_URL':self.database_url(),'OMNIS_TOKEN_API':'1','OMNIS_FACE_WORKER':'0'})
         self.env.start()
         self.client = TestClient(create_app())
         self.client.__enter__()
@@ -205,8 +205,8 @@ class ApiTests(unittest.TestCase):
         audit=[r for r in self.client.get('/api/audit',headers=self.auth).json() if r['action']=='employee.deleted']
         self.assertIn('punches now unlinked: 1',audit[0]['detail'])
 
-    def test_face_copy_relays_template_in_memory_only(self):
-        import base64
+    def test_face_copy_push_route_stores_encrypted_photo(self):
+        import base64, json, secrets
         from pathlib import Path
         from fastapi.testclient import TestClient
         from attendance.server import create_device_app
@@ -230,59 +230,62 @@ class ApiTests(unittest.TestCase):
             auth={'Authorization':'Basic '+base64.b64encode(f'{device_id}:{tokens[device_id]}'.encode()).decode()}
             identity={'device-type':'8','serial-no':serials[device_id]}
             return auth,identity
-        marker='SYNTHETIC_FACE_TEMPLATE_'+'Q'*1500
+        photo=b'\xff\xd8\xff\xe0'+b'SYNTHETIC_FACE_PHOTO_'+b'Q'*1500
+        encoded=base64.b64encode(photo).decode()
         with TestClient(create_device_app(),client=('192.168.5.80',12345)) as device:
             for device_id in ('matrix-1','matrix-2'):
                 auth,identity=wire(device_id)
                 self.client.post('/api/operations',headers=self.auth,json={'device_id':device_id,'employee_id':'E1','kind':'user_sync'})
                 device.get('/matrix/push/getconfig',params=identity,headers=auth)
                 device.get('/matrix/push/updateconfig',params={**identity,'config-id':'10','status':'1'},headers=auth)
+            self.assertEqual(self.client.post(url,headers=self.auth,json={**body,'use_library':True}).status_code,409)  # nothing stored yet
             started=self.client.post(url,headers=self.auth,json=body)
             self.assertEqual(started.status_code,201,started.text)
+            self.assertEqual((started.json()['read_route'],started.json()['write_route']),('push','push'))
             self.assertEqual(self.client.post(url,headers=self.auth,json=body).status_code,409)  # already running
             auth1,id1=wire('matrix-1'); auth2,id2=wire('matrix-2')
             self.assertIn('<cmd-avlbl>1</cmd-avlbl>',device.get('/matrix/push/poll',params=id1,headers=auth1).text)
             read=device.get('/matrix/push/getcmd',params=id1,headers=auth1).text
-            self.assertIn('<cmd-id>3</cmd-id>',read); self.assertIn('<cred-type>6</cred-type>',read); self.assertIn('<user-id>T001</user-id>',read)
+            for tag in ('<cmd-id>3</cmd-id>','<cred-type>4</cred-type>','<format>1</format>','<user-id>T001</user-id>'):
+                self.assertIn(tag,read)
             reply=(f'<update-cmd><device-type>8</device-type><serial-no>{serials["matrix-1"]}</serial-no><cmd-id>3</cmd-id>'
-                   f'<status>1</status><user-id>T001</user-id><face-no>1</face-no><new-field>x</new-field><data-1>{marker}</data-1></update-cmd>').encode()
+                   f'<status>1</status><user-id>T001</user-id><face-no>1</face-no><new-field>x</new-field><data-1>{encoded}</data-1></update-cmd>').encode()
             ack=device.post('/matrix/push/updatecmd',content=reply,headers={**auth1,'Content-Type':'application/xml'})
             self.assertIn('<status>1</status>',ack.text)
             copy=self.client.get(url,headers=self.auth,params={'employee_id':'E1'}).json()[0]
             self.assertEqual(copy['state'],'writing'); self.assertEqual(copy['target_name'],'LC 2')
+            library=self.client.get('/api/face-library',headers=self.auth,params={'employee_id':'E1'}).json()
+            self.assertEqual(len(library),1); self.assertEqual(library[0]['size'],len(photo)); self.assertNotIn('sealed',library[0])
             self.assertIn('<cmd-avlbl>1</cmd-avlbl>',device.get('/matrix/push/poll',params=id2,headers=auth2).text)
             write=device.get('/matrix/push/getcmd',params=id2,headers=auth2).text
-            self.assertIn('<cmd-id>4</cmd-id>',write); self.assertIn(f'<data-1>{marker}</data-1>',write); self.assertIn('<face-no>1</face-no>',write)
+            for tag in ('<cmd-id>4</cmd-id>',f'<data-1>{encoded}</data-1>','<face-no>1</face-no>','<cred-type>4</cred-type>','<format>1</format>'):
+                self.assertIn(tag,write)
+            self.assertNotIn('library',write)
             done=device.get('/matrix/push/updatecmd',params={**id2,'cmd-id':'4','status':'1','user-id':'T001'},headers=auth2)
             self.assertIn('<status>1</status>',done.text)
             copy=self.client.get(url,headers=self.auth,params={'employee_id':'E1'}).json()[0]
             self.assertEqual((copy['state'],copy['result']),('succeeded','Face copied'))
-            from attendance import matrix
-            self.assertIsNone(matrix.relay_get(copy['id']))
             terminals=self.client.get('/api/employees',headers=self.auth).json()['items'][0]['terminals']
             self.assertEqual({t['device_id']:t['enrolled'] for t in terminals},{'matrix-1':[],'matrix-2':['face']})
-            for text in (self.client.get('/api/operations',headers=self.auth).text,self.client.get(url,headers=self.auth,params={'employee_id':'E1'}).text):
-                self.assertNotIn('SYNTHETIC_FACE_TEMPLATE',text)
+            for text in (self.client.get('/api/operations',headers=self.auth).text,self.client.get(url,headers=self.auth,params={'employee_id':'E1'}).text,
+                         self.client.get('/api/face-library',headers=self.auth,params={'employee_id':'E1'}).text):
+                self.assertNotIn('SYNTHETIC_FACE_PHOTO',text); self.assertNotIn(encoded[:40],text)
             database=Path(self.temp.name)/'test.db'
             if database.exists():
-                self.assertNotIn(b'SYNTHETIC_FACE_TEMPLATE',database.read_bytes())
+                raw=database.read_bytes(); self.assertNotIn(b'SYNTHETIC_FACE_PHOTO',raw); self.assertNotIn(encoded[:40].encode(),raw)
             # A refused/empty read fails the copy without queueing anything on the target.
-            self.assertEqual(self.client.post(url,headers=self.auth,json={**body,'cred_type':4}).status_code,201)
+            self.assertEqual(self.client.post(url,headers=self.auth,json=body).status_code,201)
             device.get('/matrix/push/getcmd',params=id1,headers=auth1)
             device.get('/matrix/push/updatecmd',params={**id1,'cmd-id':'3','status':'1','user-id':'T001'},headers=auth1)
             copy=self.client.get(url,headers=self.auth,params={'employee_id':'E1'}).json()[0]
             self.assertEqual(copy['state'],'failed'); self.assertIn('no face data (cred-type 4)',copy['result'])
             self.assertIn('<cmd-avlbl>0</cmd-avlbl>',device.get('/matrix/push/poll',params=id2,headers=auth2).text)
-            # Device service restart between read and write: target gets nothing, copy fails clearly.
-            self.client.post(url,headers=self.auth,json=body)
-            device.get('/matrix/push/getcmd',params=id1,headers=auth1)
-            device.post('/matrix/push/updatecmd',content=reply,headers={**auth1,'Content-Type':'application/xml'})
-            matrix._relay.clear()
-            self.assertIn('<status>0</status>',device.get('/matrix/push/getcmd',params=id2,headers=auth2).text)
-            copy=self.client.get(url,headers=self.auth,params={'employee_id':'E1'}).json()[0]
-            self.assertEqual(copy['state'],'failed'); self.assertIn('expired',copy['result'])
+            # Copy from the library: no read, the stored photo goes straight to the target.
+            started=self.client.post(url,headers=self.auth,json={'employee_id':'E1','target_device_id':'matrix-2','use_library':True})
+            self.assertEqual(started.status_code,201,started.text); self.assertEqual(started.json()['state'],'writing')
+            self.assertIn(f'<data-1>{encoded}</data-1>',device.get('/matrix/push/getcmd',params=id2,headers=auth2).text)
+            device.get('/matrix/push/updatecmd',params={**id2,'cmd-id':'4','status':'1','user-id':'T001'},headers=auth2)
             # Stored-face write (no face_copies row): data in the queued parameters is sent once, then stripped.
-            import json, secrets
             from attendance.store import Store, now
             store=Store(os.environ['DATABASE_URL'].removeprefix('sqlite:///'))
             op_id=secrets.token_hex(16); moment=now()
@@ -298,6 +301,75 @@ class ApiTests(unittest.TestCase):
             done=device.get('/matrix/push/updatecmd',params={**id2,'cmd-id':'4','status':'1','user-id':'T001'},headers=auth2)
             self.assertIn('<status>1</status>',done.text)
             if store.pool: store.pool.close()
+        # Deleting the stored faces (DPDP erasure) is audited and leaves nothing behind.
+        self.assertEqual(self.client.delete('/api/face-library',headers=self.auth,params={'employee_id':'E1'}).json(),{'deleted':1})
+        self.assertEqual(self.client.get('/api/face-library',headers=self.auth,params={'employee_id':'E1'}).json(),[])
+
+    def test_face_copy_device_api_route(self):
+        from unittest.mock import patch as mock_patch
+        from attendance import faces
+        self.matrix()
+        self.client.post('/api/matrix/devices',headers=self.auth,json={
+            'id':'matrix-2','name':'LC 2','site':'Test','model':'COSEC ARGO FACE200T','firmware':'V01R26.02',
+            'serial_no':'001B09189A82','device_type':8,'address':'192.168.4.129'})
+        self.client.post('/api/employees',headers=self.auth,json={'id':'E1','name':'Test Person','site':'Test'})
+        api='/api/matrix/devices/matrix-2/device-api'
+        self.assertEqual(self.client.get(api,headers=self.auth).json(),{'configured':False})
+        for bad in ({'address':'8.8.8.8','password':'x'},{'address':'127.0.0.1','password':'x'},{'address':'192.168.4.177'},
+                    {'address':'192.168.4.177','password':'x','extra':1},{'address':'not-an-ip','password':'x'}):
+            self.assertEqual(self.client.put(api,headers=self.auth,json=bad).status_code,400,bad)
+        saved=self.client.put(api,headers=self.auth,json={'address':'192.168.4.177','password':'S3cret-pass'})
+        self.assertEqual(saved.status_code,200,saved.text)
+        shown=self.client.get(api,headers=self.auth).json()
+        self.assertEqual((shown['configured'],shown['address'],shown['username']),(True,'192.168.4.177','admin'))
+        self.assertNotIn('S3cret-pass',self.client.get(api,headers=self.auth).text+self.client.get('/api/audit',headers=self.auth).text)
+        for device_id,ref in (('matrix-1',123),('matrix-2',124)):
+            self.client.post(f'/api/matrix/devices/{device_id}/assignments',headers=self.auth,
+                json={'employee_id':'E1','terminal_user_id':'T001','reference_id':ref})
+            self.client.put(f'/api/matrix/devices/{device_id}/commands',headers=self.auth,json={'enabled':True})
+        from attendance.store import Store
+        store=Store(os.environ['DATABASE_URL'].removeprefix('sqlite:///'))
+        with store.connect() as db:
+            db.execute("UPDATE employee_devices SET sync_state='succeeded' WHERE employee_id='E1'")
+        photo=b'\xff\xd8\xff\xe0'+b'DIRECT_PHOTO'+b'P'*900
+        calls={'set':[], 'count':[0]}
+        def photos(self_api,user): return [photo]
+        def add_photo(self_api,user,jpeg): calls['set'].append((self_api.base,user,len(jpeg))); calls['count'][0]+=1; return 0
+        def template_count(self_api,user): return calls['count'][0]
+        with mock_patch.object(faces.DeviceAPI,'photos',photos), mock_patch.object(faces.DeviceAPI,'add_photo',add_photo), \
+             mock_patch.object(faces.DeviceAPI,'template_count',template_count), mock_patch.object(faces.time,'sleep',lambda s: None):
+            # Source over PUSH is matrix-1 (no Device API); use the library path after a direct read from matrix-2 -> matrix-1 is PUSH write.
+            started=self.client.post('/api/face-copies',headers=self.auth,json={'employee_id':'E1','source_device_id':'matrix-2','target_device_id':'matrix-1'})
+            self.assertEqual(started.status_code,201,started.text)
+            self.assertEqual((started.json()['read_route'],started.json()['write_route']),('direct','push'))
+            store.run_direct_face_steps()
+            copy=self.client.get('/api/face-copies',headers=self.auth,params={'employee_id':'E1'}).json()[0]
+            self.assertEqual(copy['state'],'writing')
+            self.assertEqual(len(self.client.get('/api/face-library',headers=self.auth,params={'employee_id':'E1'}).json()),1)
+            with store.connect() as db:
+                db.execute("UPDATE device_operations SET state='cancelled' WHERE kind='face_write' AND state='queued'")
+                db.execute("UPDATE face_copies SET state='failed' WHERE state='writing'")
+            # Library -> matrix-2 over the Device API: the terminal builds its template from the photo.
+            started=self.client.post('/api/face-copies',headers=self.auth,json={'employee_id':'E1','target_device_id':'matrix-2','use_library':True})
+            self.assertEqual(started.status_code,201,started.text); self.assertEqual(started.json()['write_route'],'direct')
+            store.run_direct_face_steps()
+            copy=self.client.get('/api/face-copies',headers=self.auth,params={'employee_id':'E1'}).json()[0]
+            self.assertEqual(copy['state'],'succeeded',copy['result'])
+            self.assertEqual(calls['set'],[('http://192.168.4.177','T001',len(photo))])
+            terminals=self.client.get('/api/employees',headers=self.auth).json()['items'][0]['terminals']
+            self.assertIn('face',{t['device_id']:t['enrolled'] for t in terminals}['matrix-2'])
+            # A refused write is reported, not retried.
+            def refuse(self_api,user,jpeg): return 6
+            with mock_patch.object(faces.DeviceAPI,'add_photo',refuse):
+                self.client.post('/api/face-copies',headers=self.auth,json={'employee_id':'E1','target_device_id':'matrix-2','use_library':True})
+                store.run_direct_face_steps()
+            copy=self.client.get('/api/face-copies',headers=self.auth,params={'employee_id':'E1'}).json()[0]
+            self.assertEqual(copy['state'],'failed'); self.assertIn('response 6',copy['result'])
+        # Deleting the employee removes their stored faces.
+        self.assertEqual(self.client.post('/api/employees/E1/delete',headers=self.auth,json={'confirm':'E1'}).status_code,200)
+        with store.connect() as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) AS n FROM face_library').fetchone()['n'],0)
+        if store.pool: store.pool.close()
 
     def test_matrix_wire_auth_xml_enrollment_and_biometric_discard(self):
         import base64

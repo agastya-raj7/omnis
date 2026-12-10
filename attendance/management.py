@@ -256,6 +256,7 @@ class Management:
                            (t['device_id'], t['terminal_user_id'], t['reference_id'], employee_id, row['name'], moment, actor()))
             db.execute("UPDATE offline_registrations SET employee_id=NULL,status='pending' WHERE employee_id=?", (employee_id,))
             db.execute('DELETE FROM face_copies WHERE employee_id=?', (employee_id,))
+            db.execute('DELETE FROM face_library WHERE employee_id=?', (employee_id,))
             db.execute('DELETE FROM device_operations WHERE employee_id=?', (employee_id,))
             db.execute('DELETE FROM employee_devices WHERE employee_id=?', (employee_id,))
             db.execute('DELETE FROM employee_sites WHERE employee_id=?', (employee_id,))
@@ -538,20 +539,28 @@ class Management:
                               (employee_id, employee_id, device_id, device_id, *scope_params, *emp_params)).fetchall()
         return [dict(row) for row in rows]
 
-    # Experimental: get credential (cmd 3) on the source, set credential (cmd 4) on the target.
-    # The face template is relayed in the device listener's memory only; nothing biometric is stored.
+    # PUSH face credential types tried historically; 4 (Face, with format=1) is the documented one.
     FACE_CRED_TYPES = (4, 5, 6, 7)
 
     def copy_face(self, payload):
+        """Copy a person's face photo from one terminal to another, through the encrypted face library.
+
+        Read:  Device API (type=6 JPEG) when Omnis can reach the source, else PUSH cmd 3 cred-type 4 format=1.
+        Write: Device API (type=6 set; terminal builds the template) when reachable, else PUSH cmd 4 cred-type 4.
+        use_library=true skips the read and writes the photos already stored for the person.
+        """
         from .store import now
-        only(payload, ('employee_id', 'source_device_id', 'target_device_id', 'cred_type'))
+        only(payload, ('employee_id', 'source_device_id', 'target_device_id', 'cred_type', 'use_library'))
         employee_id = identifier(payload.get('employee_id'), 'Employee ID')
-        source_id = identifier(payload.get('source_device_id'), 'Source terminal ID')
         target_id = identifier(payload.get('target_device_id'), 'Target terminal ID')
-        cred_type = payload.get('cred_type', 6)
+        use_library = payload.get('use_library', False)
+        if not isinstance(use_library, bool):
+            raise ValueError('use_library must be true or false')
+        source_id = identifier(payload.get('source_device_id'), 'Source terminal ID') if not use_library or payload.get('source_device_id') else target_id
+        cred_type = payload.get('cred_type', 4)
         if cred_type not in self.FACE_CRED_TYPES or isinstance(cred_type, bool):
             raise ValueError('cred_type must be one of 4, 5, 6 or 7')
-        if source_id == target_id:
+        if source_id == target_id and not use_library:
             raise ValueError('Choose two different terminals')
         with self.connect() as db:
             first, second = sorted((source_id, target_id))
@@ -563,37 +572,50 @@ class Management:
                 raise NotFound('Employee not found')
             if not employee['active']:
                 raise ValueError('Inactive employees cannot receive a face on another terminal')
-            ends = {}
-            for role, device_id in (('source', source_id), ('target', target_id)):
+            ends, routes = {}, {}
+            roles = (('target', target_id),) if use_library else (('source', source_id), ('target', target_id))
+            for role, device_id in roles:
                 device = db.execute('SELECT * FROM matrix_devices WHERE device_id=?', (device_id,)).fetchone()
                 if not device:
                     raise NotFound(f'{role.title()} Matrix terminal not found')
                 if device['device_type'] != 8:
                     raise ValueError('Face copy needs ARGO FACE terminals on both sides')
-                if not device['commands_enabled']:
-                    raise Conflict(f'Commands are paused on the {role} terminal')
-                if device['intake_paused_until'] and device['intake_paused_until'] > now():
-                    raise Conflict(f'Resume the offline test on the {role} terminal first')
+                routes[role] = 'direct' if db.execute('SELECT 1 FROM matrix_device_api WHERE device_id=?', (device_id,)).fetchone() else 'push'
                 assigned = db.execute('SELECT * FROM employee_devices WHERE device_id=? AND employee_id=?',
                                       (device_id, employee_id)).fetchone()
                 if not assigned or assigned['sync_state'] != 'succeeded':
                     raise Conflict(f'Add the employee to the {role} terminal first (user must be on the terminal)')
-                if self._pending_device_operation(db, device_id)[0]:
-                    raise Conflict(f'The {role} terminal has an unfinished operation; wait for it first')
+                if routes[role] == 'push':
+                    if not device['commands_enabled']:
+                        raise Conflict(f'Commands are paused on the {role} terminal')
+                    if device['intake_paused_until'] and device['intake_paused_until'] > now():
+                        raise Conflict(f'Resume the offline test on the {role} terminal first')
+                    if self._pending_device_operation(db, device_id)[0]:
+                        raise Conflict(f'The {role} terminal has an unfinished operation; wait for it first')
                 ends[role] = assigned
             busy = db.execute("SELECT 1 FROM face_copies WHERE employee_id=? AND state IN ('reading','writing')",
                               (employee_id,)).fetchone()
             if busy:
                 raise Conflict('A face copy for this employee is already running')
-            copy_id, operation, moment = secrets.token_hex(16), secrets.token_hex(16), now()
-            params = {'cmd-id': 3, 'user-id': ends['source']['terminal_user_id'], 'cred-type': cred_type, 'face-no': 0}
-            db.execute('INSERT INTO device_operations(id,device_id,employee_id,kind,state,parameters,employee_version,created_at,updated_at) '
-                       'VALUES(?,?,?,?,?,?,?,?,?)', (operation, source_id, employee_id, 'face_read', 'queued', json.dumps(params),
-                                                     employee['device_version'], moment, moment))
-            db.execute('INSERT INTO face_copies(id,employee_id,source_device,target_device,state,read_operation,created_at,updated_at) '
-                       'VALUES(?,?,?,?,?,?,?,?)', (copy_id, employee_id, source_id, target_id, 'reading', operation, moment, moment))
-            self._audit(db, 'face_copy.started', source_id, f'{copy_id}:{employee_id}->{target_id} cred-type={cred_type}')
-        return {'id': copy_id, 'state': 'reading', 'read_operation': operation}
+            if use_library and not db.execute('SELECT 1 FROM face_library WHERE employee_id=?', (employee_id,)).fetchone():
+                raise Conflict('No face photo is stored in Omnis for this person yet')
+            copy_id, operation, moment = secrets.token_hex(16), '', now()
+            read_route = 'library' if use_library else routes['source']
+            if read_route == 'push':
+                operation = secrets.token_hex(16)
+                params = {'cmd-id': 3, 'user-id': ends['source']['terminal_user_id'], 'cred-type': cred_type, 'face-no': 0, 'format': 1}
+                db.execute('INSERT INTO device_operations(id,device_id,employee_id,kind,state,parameters,employee_version,created_at,updated_at) '
+                           'VALUES(?,?,?,?,?,?,?,?,?)', (operation, source_id, employee_id, 'face_read', 'queued', json.dumps(params),
+                                                         employee['device_version'], moment, moment))
+            db.execute('INSERT INTO face_copies(id,employee_id,source_device,target_device,state,read_operation,created_at,updated_at,read_route,write_route) '
+                       'VALUES(?,?,?,?,?,?,?,?,?,?)', (copy_id, employee_id, source_id, target_id, 'reading', operation, moment, moment,
+                                                       read_route, routes['target']))
+            self._audit(db, 'face_copy.started', source_id,
+                        f'{copy_id}:{employee_id}->{target_id} read={read_route} write={routes["target"]}')
+            if use_library:
+                self._face_copy_dispatch_write(db, dict(db.execute('SELECT * FROM face_copies WHERE id=?', (copy_id,)).fetchone()), moment)
+        state = 'writing' if use_library else 'reading'
+        return {'id': copy_id, 'state': state, 'read_operation': operation or None, 'read_route': read_route, 'write_route': routes['target']}
 
     def face_copies(self, employee_id):
         identifier(employee_id, 'Employee ID')

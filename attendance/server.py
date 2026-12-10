@@ -35,7 +35,13 @@ def create_app(device_only=False):
         holder['store'] = Store(database)
         from .accounts import Vault
         holder['store'].vault = Vault(token)
+        stop_worker = None
+        if not device_only and os.environ.get('OMNIS_FACE_WORKER', '1') == '1':
+            from .faces import start_direct_worker
+            stop_worker = start_direct_worker(holder['store'])
         yield
+        if stop_worker:
+            stop_worker.set()
         if holder['store'].pool:
             holder['store'].pool.close()
 
@@ -604,7 +610,8 @@ def create_app(device_only=False):
     @app.post('/api/face-copies', dependencies=[Depends(need('faces.copy'))], status_code=201)
     def copy_face(body=Depends(payload), db=Depends(store)):
         for key in ('source_device_id', 'target_device_id'):
-            db.require_device_scope(str(body[0].get(key, '')))
+            if key == 'target_device_id' or body[0].get(key):
+                db.require_device_scope(str(body[0].get(key, '')))
         db.require_employee_scope(str(body[0].get('employee_id', '')))
         return db.copy_face(body[0])
 
@@ -612,6 +619,31 @@ def create_app(device_only=False):
     def face_copies(employee_id: str, db=Depends(store)):
         db.require_employee_scope(employee_id)
         return db.face_copies(employee_id)
+
+    @app.get('/api/face-library', dependencies=[Depends(need('faces.copy'))])
+    def face_library(employee_id: str, db=Depends(store)):
+        db.require_employee_scope(employee_id)
+        return db.face_library(employee_id)
+
+    @app.delete('/api/face-library', dependencies=[Depends(need('faces.copy'))])
+    def face_library_delete(employee_id: str, db=Depends(store)):
+        db.require_employee_scope(employee_id)
+        return db.face_library_delete(employee_id)
+
+    @app.get('/api/matrix/devices/{device_id}/device-api', dependencies=[Depends(need('terminals.manage'))])
+    def device_api_get(device_id: str, db=Depends(store)):
+        db.require_device_scope(device_id)
+        return db.device_api_get(device_id)
+
+    @app.put('/api/matrix/devices/{device_id}/device-api', dependencies=[Depends(need('terminals.manage'))])
+    def device_api_set(device_id: str, body=Depends(payload), db=Depends(store)):
+        db.require_device_scope(device_id)
+        return db.device_api_set(device_id, body[0])
+
+    @app.delete('/api/matrix/devices/{device_id}/device-api', dependencies=[Depends(need('terminals.manage'))])
+    def device_api_delete(device_id: str, db=Depends(store)):
+        db.require_device_scope(device_id)
+        return db.device_api_delete(device_id)
 
     @app.get('/api/operations', dependencies=[Depends(need('employees.view', 'terminals.view', any_of=True))])
     def operations(employee_id: str = '', device_id: str = '', db=Depends(store)):

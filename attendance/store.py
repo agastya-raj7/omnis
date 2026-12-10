@@ -27,13 +27,14 @@ def required(value, name, limit=200):
 
 from .management import Management
 from .matrix import MatrixStorage
+from .faces import FaceLibrary
 from .offline import OfflineStorage
 from .reports import Reports
 from .accounts import Accounts
 from .imports import Imports
 
 
-class Store(Management, MatrixStorage, OfflineStorage, Reports, Accounts, Imports):
+class Store(Management, MatrixStorage, FaceLibrary, OfflineStorage, Reports, Accounts, Imports):
     def __init__(self, path):
         self.path = str(path)
         self.pool = None

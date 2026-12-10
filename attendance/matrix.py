@@ -2,7 +2,7 @@
 
 Wire contract: Matrix Devices PUSH guide v1 (2019), v2 (2025).
 Pilot limits: no destructive commands, no automatic sequence epoch guessing,
-no downloaded biometric persistence, no automatic reissue after dispatch.
+downloaded face photos go only to the encrypted face library (faces.py); no automatic reissue after dispatch.
 """
 import base64
 import binascii
@@ -17,6 +17,7 @@ import xml.etree.ElementTree as ET
 from urllib.parse import parse_qsl
 from zoneinfo import ZoneInfo
 from .errors import Conflict
+from .faces import is_jpeg
 
 IDENTITY = {'device-type', 'serial-no'}
 EVENT_KEYS = IDENTITY | {'seq-no', 'evt_id', 'date-dd', 'date-mm', 'date-yyyy', 'time-hh', 'time-mm', 'time-ss'} | {f'field-{i}' for i in range(1, 6)}
@@ -132,28 +133,21 @@ class MatrixStorage:
         copy = db.execute('SELECT * FROM face_copies WHERE read_operation=?', (operation['id'],)).fetchone()
         if not copy:
             return
-        data = {k: v for k, v in secret.items() if k.startswith('data')}
-        if not success or not data:
+        photos = []
+        for key in sorted((k for k in secret if k.startswith('data')), key=lambda k: int(re.sub(r'\D', '', k) or 0)):
+            try:
+                photo = base64.b64decode(re.sub(r'\s', '', secret[key]), validate=True)
+            except (ValueError, TypeError):
+                continue
+            if is_jpeg(photo):
+                photos.append(photo)
+        if not success or not photos:
             why = ('the source terminal refused the request' if not success else 'the source terminal sent no face data')
             self._face_copy_finish(db, operation['id'], 'failed', f"Read failed: {why} (cred-type {params['cred-type']})", moment)
             return
-        target = db.execute('SELECT md.commands_enabled,ed.terminal_user_id,ed.sync_state FROM matrix_devices md '
-                            'JOIN employee_devices ed ON ed.device_id=md.device_id AND ed.employee_id=? WHERE md.device_id=?',
-                            (copy['employee_id'], copy['target_device'])).fetchone()
-        if (not target or not target['commands_enabled'] or target['sync_state'] != 'succeeded'
-                or self._pending_device_operation(db, copy['target_device'])[0]):
-            self._face_copy_finish(db, operation['id'], 'failed', 'Target terminal is busy, paused or no longer has this user', moment)
-            return
-        count = fields.get('face-no', '')
-        write = {'cmd-id': 4, 'user-id': target['terminal_user_id'], 'cred-type': params['cred-type'],
-                 'face-no': int(count) if count.isdigit() and 0 < int(count) <= 30 else len(data)}
-        write_id = secrets.token_hex(16)
-        db.execute('INSERT INTO device_operations(id,device_id,employee_id,kind,state,parameters,employee_version,created_at,updated_at) '
-                   'VALUES(?,?,?,?,?,?,?,?,?)', (write_id, copy['target_device'], copy['employee_id'], 'face_write', 'queued',
-                                                 json.dumps(write), operation['employee_version'], moment, moment))
-        db.execute("UPDATE face_copies SET state='writing',write_operation=?,updated_at=? WHERE id=?", (write_id, moment, copy['id']))
-        relay_put(copy['id'], data)
-        self._audit(db, 'face_copy.read', copy['source_device'], f"{copy['id']}: {len(data)} template part(s) held in memory")
+        added = self._library_add(db, copy['employee_id'], copy['source_device'], photos, moment)
+        self._audit(db, 'face_copy.read', copy['source_device'], f"{copy['id']}: {len(photos)} photo(s), {added} new in library")
+        self._face_copy_dispatch_write(db, dict(copy), moment)
 
     def matrix_exchange(self, device_id, action, fields, raw='', peer_ip=None, secret=None):
         from .store import now
@@ -196,7 +190,15 @@ class MatrixStorage:
                     self._audit(db, 'operation.stale_before_dispatch', device_id, operation['id'])
                     return {'status': 0}
                 params = json.loads(operation['parameters'])
-                if operation['kind'] == 'face_write':
+                if operation['kind'] == 'face_write' and 'library' in params:
+                    filled = self.push_face_payload(db, params)
+                    if not filled:
+                        db.execute("UPDATE device_operations SET state='failed',result=?,updated_at=? WHERE id=?",
+                                   ('No stored face photo for this person.', moment, operation['id']))
+                        self._face_copy_finish(db, operation['id'], 'failed', 'No stored face photo for this person', moment)
+                        return {'status': 0}
+                    params = filled
+                elif operation['kind'] == 'face_write':
                     copy = db.execute('SELECT id FROM face_copies WHERE write_operation=?', (operation['id'],)).fetchone()
                     if copy:
                         data = relay_get(copy['id'])
