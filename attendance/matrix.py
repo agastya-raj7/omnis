@@ -198,7 +198,15 @@ class MatrixStorage:
                 params = json.loads(operation['parameters'])
                 if operation['kind'] == 'face_write':
                     copy = db.execute('SELECT id FROM face_copies WHERE write_operation=?', (operation['id'],)).fetchone()
-                    data = relay_get(copy['id']) if copy else None
+                    if copy:
+                        data = relay_get(copy['id'])
+                    else:
+                        # Stored-face write (no live copy): the face data travels in the queued parameters
+                        # and is stripped from the database as soon as it is handed to the terminal.
+                        data = {k: v for k, v in params.items() if k.startswith('data')}
+                        if data:
+                            db.execute('UPDATE device_operations SET parameters=? WHERE id=?',
+                                       (json.dumps({k: v for k, v in params.items() if not k.startswith('data')}), operation['id']))
                     if not data:
                         db.execute("UPDATE device_operations SET state='failed',result=?,updated_at=? WHERE id=?",
                                    ('Face data expired or the device service restarted; copy again.', moment, operation['id']))

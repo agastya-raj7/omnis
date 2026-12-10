@@ -281,6 +281,23 @@ class ApiTests(unittest.TestCase):
             self.assertIn('<status>0</status>',device.get('/matrix/push/getcmd',params=id2,headers=auth2).text)
             copy=self.client.get(url,headers=self.auth,params={'employee_id':'E1'}).json()[0]
             self.assertEqual(copy['state'],'failed'); self.assertIn('expired',copy['result'])
+            # Stored-face write (no face_copies row): data in the queued parameters is sent once, then stripped.
+            import json, secrets
+            from attendance.store import Store, now
+            store=Store(os.environ['DATABASE_URL'].removeprefix('sqlite:///'))
+            op_id=secrets.token_hex(16); moment=now()
+            with store.connect() as db:
+                version=db.execute('SELECT device_version AS v FROM employees WHERE id=?',('E1',)).fetchone()['v']
+                db.execute('INSERT INTO device_operations(id,device_id,employee_id,kind,state,parameters,employee_version,created_at,updated_at) '
+                           'VALUES(?,?,?,?,?,?,?,?,?)',(op_id,'matrix-2','E1','face_write','queued',
+                           json.dumps({'cmd-id':4,'user-id':'T001','cred-type':6,'face-no':1,'data-1':'STORED_FACE_'+'Z'*50}),version,moment,moment))
+            stored=device.get('/matrix/push/getcmd',params=id2,headers=auth2).text
+            self.assertIn('<data-1>STORED_FACE_',stored); self.assertIn('<cmd-id>4</cmd-id>',stored)
+            with store.connect() as db:
+                self.assertNotIn('STORED_FACE_',db.execute('SELECT parameters FROM device_operations WHERE id=?',(op_id,)).fetchone()['parameters'])
+            done=device.get('/matrix/push/updatecmd',params={**id2,'cmd-id':'4','status':'1','user-id':'T001'},headers=auth2)
+            self.assertIn('<status>1</status>',done.text)
+            if store.pool: store.pool.close()
 
     def test_matrix_wire_auth_xml_enrollment_and_biometric_discard(self):
         import base64
