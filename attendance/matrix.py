@@ -146,9 +146,10 @@ class MatrixStorage:
             why = ('the source terminal refused the request' if not success else 'the source terminal sent no face data')
             self._face_copy_finish(db, operation['id'], 'failed', f"Read failed: {why} (cred-type {params['cred-type']})", moment)
             return
-        added = self._library_add(db, copy['employee_id'], copy['source_device'], photos, moment)
-        self._audit(db, 'face_copy.read', copy['source_device'], f"{copy['id']}: {len(photos)} photo(s), {added} new in library")
-        self._face_copy_dispatch_write(db, dict(copy), moment)
+        ids = self._library_add(db, copy['employee_id'], copy['source_device'], photos, moment)
+        db.execute('UPDATE face_copies SET photo_id=? WHERE id=?', (ids[0], copy['id']))
+        self._audit(db, 'face_copy.read', copy['source_device'], f"{copy['id']}: {len(photos)} photo(s) stored")
+        self._face_copy_dispatch_write(db, {**dict(copy), 'photo_id': ids[0]}, moment)
 
     def matrix_exchange(self, device_id, action, fields, raw='', peer_ip=None, secret=None):
         from .store import now

@@ -280,10 +280,17 @@ class ApiTests(unittest.TestCase):
             copy=self.client.get(url,headers=self.auth,params={'employee_id':'E1'}).json()[0]
             self.assertEqual(copy['state'],'failed'); self.assertIn('no face data (cred-type 4)',copy['result'])
             self.assertIn('<cmd-avlbl>0</cmd-avlbl>',device.get('/matrix/push/poll',params=id2,headers=auth2).text)
-            # Copy from the library: no read, the stored photo goes straight to the target.
+            # Copy from the library: no read, exactly one stored photo goes straight to the target,
+            # preferring one not captured on the target itself.
+            from attendance.store import Store as _Store, now as _now
+            _s=_Store(os.environ['DATABASE_URL'].removeprefix('sqlite:///'))
+            with _s.connect() as db:
+                _s._library_add(db,'E1','matrix-2',[b'\xff\xd8\xff\xe1'+b'TARGET_OWN_PHOTO'+b'R'*900],_now())
+            if _s.pool: _s.pool.close()
             started=self.client.post(url,headers=self.auth,json={'employee_id':'E1','target_device_id':'matrix-2','use_library':True})
             self.assertEqual(started.status_code,201,started.text); self.assertEqual(started.json()['state'],'writing')
-            self.assertIn(f'<data-1>{encoded}</data-1>',device.get('/matrix/push/getcmd',params=id2,headers=auth2).text)
+            sent=device.get('/matrix/push/getcmd',params=id2,headers=auth2).text
+            self.assertIn(f'<data-1>{encoded}</data-1>',sent); self.assertNotIn('<data-2>',sent); self.assertIn('<face-no>1</face-no>',sent)
             device.get('/matrix/push/updatecmd',params={**id2,'cmd-id':'4','status':'1','user-id':'T001'},headers=auth2)
             # Stored-face write (no face_copies row): data in the queued parameters is sent once, then stripped.
             from attendance.store import Store, now
@@ -302,6 +309,9 @@ class ApiTests(unittest.TestCase):
             self.assertIn('<status>1</status>',done.text)
             if store.pool: store.pool.close()
         # Deleting the stored faces (DPDP erasure) is audited and leaves nothing behind.
+        photo_id=self.client.get('/api/face-library',headers=self.auth,params={'employee_id':'E1'}).json()[0]['id']
+        self.assertEqual(self.client.delete(f'/api/face-library/{photo_id}',headers=self.auth,params={'employee_id':'E2'}).status_code,404)
+        self.assertEqual(self.client.delete(f'/api/face-library/{photo_id}',headers=self.auth,params={'employee_id':'E1'}).json(),{'deleted':1})
         self.assertEqual(self.client.delete('/api/face-library',headers=self.auth,params={'employee_id':'E1'}).json(),{'deleted':1})
         self.assertEqual(self.client.get('/api/face-library',headers=self.auth,params={'employee_id':'E1'}).json(),[])
 

@@ -196,20 +196,30 @@ class FaceLibrary:
 
     # ---------------------------------------------------------------- library
     def _library_add(self, db, employee_id, source_device, photos, moment):
-        added = 0
+        """Store photos (deduplicated by SHA-256); return their library ids in the given order."""
+        ids = []
         for photo in photos:
             digest = hashlib.sha256(photo).hexdigest()
-            if db.execute('SELECT 1 FROM face_library WHERE employee_id=? AND sha256=?', (employee_id, digest)).fetchone():
+            row = db.execute('SELECT id FROM face_library WHERE employee_id=? AND sha256=?', (employee_id, digest)).fetchone()
+            if row:
+                ids.append(row['id'])
                 continue
+            photo_id = secrets.token_hex(16)
             db.execute('INSERT INTO face_library(id,employee_id,source_device,sha256,size,sealed,captured_at) VALUES(?,?,?,?,?,?,?)',
-                       (secrets.token_hex(16), employee_id, source_device, digest, len(photo), self.face_vault.seal(photo), moment))
-            added += 1
-        return added
+                       (photo_id, employee_id, source_device, digest, len(photo), self.face_vault.seal(photo), moment))
+            ids.append(photo_id)
+        return ids
 
-    def _library_photos(self, db, employee_id):
-        rows = db.execute('SELECT sealed FROM face_library WHERE employee_id=? ORDER BY captured_at DESC,id LIMIT ?',
-                          (employee_id, MAX_FACES)).fetchall()
-        return [self.face_vault.open(row['sealed']) for row in rows]
+    def _library_pick(self, db, employee_id, target_device):
+        """Newest stored photo not captured on the target itself (falls back to the newest)."""
+        row = db.execute('SELECT id FROM face_library WHERE employee_id=? AND source_device<>? ORDER BY captured_at DESC,id LIMIT 1',
+                         (employee_id, target_device)).fetchone() or \
+            db.execute('SELECT id FROM face_library WHERE employee_id=? ORDER BY captured_at DESC,id LIMIT 1', (employee_id,)).fetchone()
+        return row['id'] if row else None
+
+    def _library_photo(self, db, photo_id):
+        row = db.execute('SELECT sealed FROM face_library WHERE id=?', (photo_id or '',)).fetchone()
+        return self.face_vault.open(row['sealed']) if row else None
 
     def face_library(self, employee_id):
         with self.connect() as db:
@@ -217,6 +227,15 @@ class FaceLibrary:
                               'LEFT JOIN devices d ON d.id=l.source_device WHERE l.employee_id=? ORDER BY l.captured_at DESC',
                               (employee_id,)).fetchall()
         return [dict(row) for row in rows]
+
+    def face_library_delete_photo(self, employee_id, photo_id):
+        with self.connect() as db:
+            row = db.execute('SELECT id FROM face_library WHERE id=? AND employee_id=?', (photo_id, employee_id)).fetchone()
+            if not row:
+                raise NotFound('Stored face photo not found')
+            db.execute('DELETE FROM face_library WHERE id=?', (photo_id,))
+            self._audit(db, 'face_library.deleted', None, f'{employee_id}: photo {photo_id[:8]}')
+        return {'deleted': 1}
 
     def face_library_delete(self, employee_id):
         with self.connect() as db:
@@ -252,15 +271,14 @@ class FaceLibrary:
         self._audit(db, 'face_copy.' + state, row['target_device'] if row else None, f'{copy_id}: {result}')
 
     def push_face_payload(self, db, params):
-        """Fill a queued PUSH face_write with base64 photos from the library (decrypted only at dispatch)."""
-        copy = db.execute('SELECT employee_id FROM face_copies WHERE id=?', (params.get('library'),)).fetchone()
-        photos = self._library_photos(db, copy['employee_id']) if copy else []
-        if not photos:
+        """Fill a queued PUSH face_write with the copy's one photo (decrypted only at dispatch)."""
+        copy = db.execute('SELECT photo_id FROM face_copies WHERE id=?', (params.get('library'),)).fetchone()
+        photo = self._library_photo(db, copy['photo_id']) if copy else None
+        if not photo:
             return None
         out = {k: v for k, v in params.items() if k != 'library'}
-        out['face-no'] = len(photos)
-        for number, photo in enumerate(photos, 1):
-            out[f'data-{number}'] = base64.b64encode(photo).decode()
+        out['face-no'] = 1
+        out['data-1'] = base64.b64encode(photo).decode()
         return out
 
     def run_direct_face_steps(self):
@@ -302,21 +320,22 @@ class FaceLibrary:
             if not photos:
                 self._face_copy_finish_row(db, copy['id'], 'failed', 'The source terminal has no face photo for this person', moment)
                 return
-            added = self._library_add(db, copy['employee_id'], copy['source_device'], photos, moment)
-            self._audit(db, 'face_copy.read', copy['source_device'], f"{copy['id']}: {len(photos)} photo(s), {added} new in library")
-            self._face_copy_dispatch_write(db, dict(current), moment)
+            ids = self._library_add(db, copy['employee_id'], copy['source_device'], photos, moment)
+            db.execute('UPDATE face_copies SET photo_id=? WHERE id=?', (ids[0], copy['id']))
+            self._audit(db, 'face_copy.read', copy['source_device'], f"{copy['id']}: {len(photos)} photo(s) stored")
+            self._face_copy_dispatch_write(db, {**dict(current), 'photo_id': ids[0]}, moment)
 
     def _direct_write(self, copy):
         from .store import now
         with self.connect() as db:
             api = self._device_api(db, copy['target_device'])
-            photos = self._library_photos(db, copy['employee_id'])
+            photo = self._library_photo(db, copy['photo_id'])
         if not api:
             raise ValueError('The target terminal has no Device API access set up')
-        if not photos:
+        if not photo:
             raise ValueError('No stored face photo for this person')
         before = api.template_count(copy['target_user'])
-        codes = [api.add_photo(copy['target_user'], photo) for photo in photos[:1]]
+        codes = [api.add_photo(copy['target_user'], photo)]
         time.sleep(3)
         after = api.template_count(copy['target_user'])
         moment = now()

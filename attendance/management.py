@@ -299,8 +299,9 @@ class Management:
         with self.connect() as db:
             from .accounts import scope_sql
             scope, scope_params = scope_sql('d.site')
-            rows = db.execute('SELECT m.*,d.name,d.site,d.model,d.firmware,d.last_seen FROM matrix_devices m '
-                              'JOIN devices d ON d.id=m.device_id WHERE 1=1' + scope + ' ORDER BY d.site,d.name',
+            rows = db.execute('SELECT m.*,d.name,d.site,d.model,d.firmware,d.last_seen,a.address AS device_api_address FROM matrix_devices m '
+                              'JOIN devices d ON d.id=m.device_id LEFT JOIN matrix_device_api a ON a.device_id=m.device_id '
+                              'WHERE 1=1' + scope + ' ORDER BY d.site,d.name',
                               tuple(scope_params)).fetchall()
             rejected = self._rejection_summary(db, 24)
         return [{**dict(row), 'face_supported': row['device_type'] == 8,
@@ -613,6 +614,8 @@ class Management:
             self._audit(db, 'face_copy.started', source_id,
                         f'{copy_id}:{employee_id}->{target_id} read={read_route} write={routes["target"]}')
             if use_library:
+                photo_id = self._library_pick(db, employee_id, target_id)
+                db.execute('UPDATE face_copies SET photo_id=? WHERE id=?', (photo_id, copy_id))
                 self._face_copy_dispatch_write(db, dict(db.execute('SELECT * FROM face_copies WHERE id=?', (copy_id,)).fetchone()), moment)
         state = 'writing' if use_library else 'reading'
         return {'id': copy_id, 'state': state, 'read_operation': operation or None, 'read_route': read_route, 'write_route': routes['target']}

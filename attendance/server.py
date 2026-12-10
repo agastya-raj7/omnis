@@ -625,6 +625,11 @@ def create_app(device_only=False):
         db.require_employee_scope(employee_id)
         return db.face_library(employee_id)
 
+    @app.delete('/api/face-library/{photo_id}', dependencies=[Depends(need('faces.copy'))])
+    def face_library_delete_photo(photo_id: str, employee_id: str, db=Depends(store)):
+        db.require_employee_scope(employee_id)
+        return db.face_library_delete_photo(employee_id, photo_id)
+
     @app.delete('/api/face-library', dependencies=[Depends(need('faces.copy'))])
     def face_library_delete(employee_id: str, db=Depends(store)):
         db.require_employee_scope(employee_id)

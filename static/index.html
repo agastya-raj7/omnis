@@ -202,7 +202,13 @@
           <section class="card" id="profile-face-panel" aria-labelledby="profile-face-title" hidden>
             <div class="card-head"><div><h2 id="profile-face-title">Registered face</h2><p class="muted" id="profile-face-summary" role="status"></p></div><span id="profile-face-pill"></span></div>
             <ul class="assign-list" id="profile-face"></ul>
-            <p class="hint">Omnis records when and where a face was captured. The face itself stays on the terminal and is never stored in Omnis. <strong>Copy face</strong> (trial) passes the face from one terminal to another in memory only, then forgets it.</p>
+            <p class="hint"><strong>Copy face</strong> takes the face photo from one terminal, keeps it encrypted in Omnis, and sends it to another terminal, which builds its own face template from it. Works between OFBA and LC models.</p>
+          </section>
+          <section class="card" id="profile-library-panel" aria-labelledby="profile-library-title" data-perm="faces.copy" hidden>
+            <div class="card-head"><div><h2 id="profile-library-title">Faces stored in Omnis</h2><p class="muted" id="profile-library-summary" role="status"></p></div></div>
+            <ul class="assign-list" id="profile-library"></ul>
+            <p class="hint">Stored encrypted. Used to copy this person’s face to terminals. Erase them when the person leaves or withdraws consent.</p>
+            <button type="button" class="btn small danger-ghost" id="profile-library-erase" hidden><span data-icon="trash"></span>Erase all stored faces</button>
           </section>
           <section class="card" id="profile-assignment-panel" aria-labelledby="profile-term-title" hidden>
             <div class="card-head"><h2 id="profile-term-title">Terminals</h2></div>
@@ -507,6 +513,19 @@
     <p id="et-mac-warning" class="banner warn span-2" hidden><strong>You are changing the MAC address.</strong> Omnis will only accept the terminal with the new MAC. The old terminal will be rejected, and the new one must use this terminal’s user ID and password. Punches already received are kept.</p>
     <p id="edit-terminal-error" class="banner error span-2" role="alert" hidden></p>
     <div class="form-actions span-2"><button class="btn primary" id="edit-terminal-submit">Save changes</button><button type="button" class="btn ghost" data-close>Cancel</button></div>
+  </form>
+</dialog>
+
+<!-- Device API access (direct face copy) -->
+<dialog id="device-api-dialog" class="dialog" aria-labelledby="device-api-title">
+  <div class="dialog-head"><h2 id="device-api-title">Direct access</h2><button type="button" class="icon-btn" data-close aria-label="Close"><span data-icon="x"></span></button></div>
+  <p class="muted">Only for a terminal Omnis can reach on the office network (a firewall rule must allow Omnis to its port 80). Omnis then reads and writes face photos directly. The password is stored encrypted and never shown again.</p>
+  <form id="device-api-form" class="form-grid single">
+    <div class="field"><label for="da-address">Terminal office IP address</label><input id="da-address" name="address" required inputmode="decimal" autocomplete="off" placeholder="192.168.4.177"><small>Shown on the terminal under Network / LAN settings. Reserve it in DHCP so it does not change.</small></div>
+    <div class="field"><label for="da-username">Web admin user</label><input id="da-username" name="username" required maxlength="32" value="admin" autocomplete="off"></div>
+    <div class="field"><label for="da-password">Web admin password</label><input id="da-password" name="password" type="password" required maxlength="64" autocomplete="new-password"></div>
+    <p id="device-api-error" class="banner error" role="alert" hidden></p>
+    <div class="form-actions"><button class="btn primary" id="device-api-save">Save</button><button type="button" class="btn ghost" data-close>Cancel</button></div>
   </form>
 </dialog>
 

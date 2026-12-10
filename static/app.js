@@ -797,7 +797,7 @@ async function loadEditor(first) {
   void loadSiteOptions();
   if (!first) { if (id) await loadProfileAssignments(id, generation); return; }
   $('employee-form').reset(); editorError(); $('save-employee').disabled = true;
-  $('profile-assignment-panel').hidden = true; $('profile-face-panel').hidden = true; $('employee-delete-panel').hidden = true;
+  $('profile-assignment-panel').hidden = true; $('profile-face-panel').hidden = true; $('profile-library-panel').hidden = true; $('employee-delete-panel').hidden = true;
   if (!id) {
     fillEmployee({active: true}); $('employee-editor-title').textContent = 'New employee';
     $('editor-status').textContent = 'All fields except contractor are required.';
@@ -826,6 +826,7 @@ async function loadEditor(first) {
 async function loadProfileAssignments(id, generation = navigation) {
   const [rows, operations, copies] = await Promise.all([get(`/api/assignments?${params({employee_id: id})}`), get(`/api/operations?${params({employee_id: id})}`),
     get(`/api/face-copies?${params({employee_id: id})}`).catch(() => [])]);
+  const library = can('faces.copy') ? await get(`/api/face-library?${params({employee_id: id})}`).catch(() => []) : [];
   if (generation !== navigation) return;
   const list = $('profile-assignments'); list.replaceChildren(); $('profile-assignment-panel').hidden = false;
   if (!rows.length) list.append(h('li', {}, h('div', {class: 'al-name'}, h('strong', {}, 'Not on any terminal yet'), h('span', {}, 'Set the person up on a terminal so they can punch with their face.'))));
@@ -834,7 +835,8 @@ async function loadProfileAssignments(id, generation = navigation) {
     list.append(h('li', {}, h('div', {class: 'al-name'}, h('strong', {}, a.device_name), h('span', {}, `Terminal user ${a.terminal_user_id} · reference ${a.reference_id}`)),
       pill(word, tone), can('enrolment.run') ? navLink('Open', `/enrolment?${params({employee: id, device: a.device_id})}`, 'btn small') : null));
   }
-  renderProfileFace(id, rows, operations, copies);
+  renderProfileFace(id, rows, operations, copies, library);
+  renderProfileLibrary(id, library);
   $('employee-enrol-link').classList.toggle('primary', !rows.length);
   $('employee-enrol-link').lastChild.textContent = rows.length ? 'Set up on another terminal' : 'Set up on a terminal';
 }
@@ -849,7 +851,28 @@ function faceStatus(assignment, operations) {
   if (assignment.sync_state !== 'succeeded') return {word: 'Not registered', tone: '', note: 'Add the person to this terminal first, then capture the face.'};
   return {word: 'Not registered', tone: 'warn'};
 }
-function renderProfileFace(id, rows, operations, copies = []) {
+function renderProfileLibrary(id, library) {
+  if (!can('faces.copy')) return;
+  const list = $('profile-library'); list.replaceChildren(); $('profile-library-panel').hidden = false;
+  $('profile-library-summary').textContent = library.length ? `${library.length} photo${library.length === 1 ? '' : 's'} stored` : 'None yet. A face is stored the first time it is copied.';
+  for (const photo of library) {
+    const remove = busyButton(h('button', {type: 'button', class: 'btn small ghost', 'aria-label': 'Delete this stored photo'}, icon('trash')), async () => {
+      if (!window.confirm('Delete this stored face photo from Omnis? Terminals keep the faces they already have.')) return;
+      await send(`/api/face-library/${encodeURIComponent(photo.id)}?${params({employee_id: id})}`, undefined, 'DELETE');
+      toast('Stored photo deleted.'); await loadProfileAssignments(id);
+    });
+    list.append(h('li', {}, h('div', {class: 'al-name'}, h('strong', {}, `From ${photo.source_name || photo.source_device}`),
+      h('span', {title: stampSec(photo.captured_at)}, `Stored ${relTime(photo.captured_at)} · ${Math.round(photo.size / 1024)} KB`)), remove));
+  }
+  const erase = $('profile-library-erase'); erase.hidden = !library.length;
+  erase.onclick = async () => {
+    if (!window.confirm(`Erase all ${library.length} stored face photo(s) for this person from Omnis? Terminals keep the faces they already have.`)) return;
+    erase.disabled = true;
+    try { const r = await send(`/api/face-library?${params({employee_id: id})}`, undefined, 'DELETE'); toast(`${r.deleted} stored photo(s) erased.`); await loadProfileAssignments(id); }
+    catch (error) { fail(error); } finally { erase.disabled = false; }
+  };
+}
+function renderProfileFace(id, rows, operations, copies = [], library = []) {
   const list = $('profile-face'); list.replaceChildren(); $('profile-face-panel').hidden = false;
   const statuses = rows.map(a => [a, faceStatus(a, operations)]), count = statuses.filter(([, s]) => s.registered).length;
   $('profile-face-pill').replaceChildren(count ? pill('Face registered', 'ok', {big: true}) : pill('No face registered', 'warn', {big: true}));
@@ -870,6 +893,14 @@ function renderProfileFace(id, rows, operations, copies = []) {
     let copyNote = null, copyButton = null;
     if (copy && ['reading', 'writing'].includes(copy.state)) copyNote = h('span', {}, `Copying face from ${copy.source_name}… (${copy.state === 'reading' ? 'reading' : 'sending to this terminal'})`);
     else if (copy?.state === 'failed' && !s.registered) copyNote = h('span', {class: 'face-fail'}, `Copy from ${copy.source_name} failed: ${copy.result}`);
+    if (!s.registered && library.length && a.sync_state === 'succeeded' && !running && can('faces.copy')) {
+      copyButton = h('button', {type: 'button', class: 'btn small primary', title: 'Send the face photo stored in Omnis to this terminal'}, icon('face'), 'Send stored face');
+      busyButton(copyButton, async () => {
+        await send('/api/face-copies', {employee_id: id, target_device_id: a.device_id, use_library: true});
+        toast(`Sending the stored face to ${a.device_name}. This takes a few seconds while the terminal is online.`);
+        await loadProfileAssignments(id);
+      });
+    }
     if (!s.registered && sources.length && a.sync_state === 'succeeded' && !running && can('faces.copy')) {
       const source = sources[0];
       copyButton = h('button', {type: 'button', class: 'btn small primary', title: `Copy the face already captured on ${source.device_name} — no need to capture again`},
@@ -963,7 +994,7 @@ function terminalCard(d) {
         manage ? h('button', {type: 'button', class: 'btn small', 'aria-label': `Edit ${d.name}`, onclick: () => openEditTerminal(d)}, icon('pencil'), 'Edit') : null)),
     banners,
     h('dl', {class: 'details'},
-      h('dt', {}, 'IP address'), h('dd', {}, h('span', {class: 'mono'}, d.address), ' · ', h('a', {href: web, target: '_blank', rel: 'noopener noreferrer'}, 'Open web admin ', icon('external'))),
+      ...ipRows(d, web),
       h('dt', {}, 'Model'), h('dd', {}, `${d.model} · firmware ${d.firmware}`),
       h('dt', {}, 'MAC address'), h('dd', {class: 'mono'}, formatMac(d.serial_no)),
       h('dt', {}, 'Factory serial'), h('dd', {}, d.factory_serial ? h('span', {class: 'mono'}, d.factory_serial) : h('span', {class: 'muted'}, 'Not entered')),
@@ -972,9 +1003,51 @@ function terminalCard(d) {
       h('dt', {}, 'Omnis ID'), h('dd', {class: 'mono'}, d.device_id)),
     h('div', {class: 'switch-row'}, h('div', {class: 'sw-text'}, h('strong', {}, 'Allow Omnis to send changes'),
       h('span', {}, 'Needed to add people and start face capture from Omnis. When off, the terminal only sends punches.')), toggle),
+    faceAccessRow(d, manage),
     h('div', {class: 'tc-links'}, can('enrolment.run') ? navLink('Enrol someone here', `/enrolment?${params({device: d.device_id})}`, 'btn small') : null,
       can('offline.import') ? navLink('Users created on this terminal', `/offline-registrations?${params({device: d.device_id})}`, 'btn small ghost') : null));
 }
+// In internet mode Omnis only sees the site's public address, so the web admin link needs the office IP.
+function ipRows(d, web) {
+  const link = address => h('a', {href: terminalUrl(address), target: '_blank', rel: 'noopener noreferrer'}, 'Open web admin ', icon('external'));
+  if (d.connection_mode !== 'internet') return [h('dt', {}, 'IP address'), h('dd', {}, h('span', {class: 'mono'}, d.address), ' · ', link(d.address))];
+  return [h('dt', {}, 'Public address'), h('dd', {}, h('span', {class: 'mono'}, d.address), h('span', {class: 'muted'}, ' (the site’s internet address)')),
+    h('dt', {}, 'Office IP'), h('dd', {}, d.device_api_address ? [h('span', {class: 'mono'}, d.device_api_address), ' · ', link(d.device_api_address)]
+      : h('span', {class: 'muted'}, 'Unknown — open the web admin from a computer on the terminal’s own network'))];
+}
+// How Omnis can copy faces to/from this terminal.
+function faceAccessRow(d, manage) {
+  if (!d.face_supported) return null;
+  const model = /FACE200T/i.test(d.model) ? 'face200t' : 'facee';
+  const text = d.device_api_address
+    ? `Direct: Omnis reads and writes face photos at ${d.device_api_address}.`
+    : model === 'face200t' ? 'Over the internet: can receive copied faces. To copy faces *from* this model, set up direct access.'
+    : 'Over the internet: can send and receive copied faces.';
+  const button = !manage ? null : h('button', {type: 'button', class: 'btn small ghost', onclick: () => openDeviceApi(d)}, d.device_api_address ? 'Change' : 'Set up direct access');
+  const remove = manage && d.device_api_address ? busyButton(h('button', {type: 'button', class: 'btn small ghost'}, 'Remove'), async () => {
+    if (!window.confirm(`Remove direct access to ${d.name}? Face copies will use the internet route instead.`)) return;
+    await send(`/api/matrix/devices/${encodeURIComponent(d.device_id)}/device-api`, undefined, 'DELETE');
+    toast(`Direct access to ${d.name} removed.`); await loadTerminals();
+  }) : null;
+  return h('div', {class: 'switch-row'}, h('div', {class: 'sw-text'}, h('strong', {}, 'Face copy'), h('span', {}, text.replace(/\*/g, ''))), h('div', {class: 'tc-links'}, button, remove));
+}
+let deviceApiTerminal = null;
+function openDeviceApi(d) {
+  deviceApiTerminal = d; const form = $('device-api-form'); form.reset();
+  $('device-api-title').textContent = `Direct access · ${d.name}`;
+  form.elements.namedItem('address').value = d.device_api_address || (d.connection_mode === 'internet' ? '' : d.address);
+  $('device-api-error').hidden = true; openDialog($('device-api-dialog')); $('da-address').focus();
+}
+$('device-api-form').addEventListener('submit', async event => {
+  event.preventDefault(); if (!deviceApiTerminal) return;
+  const form = event.target, data = Object.fromEntries(['address', 'username', 'password'].map(n => [n, n === 'password' ? form.elements.namedItem(n).value : form.elements.namedItem(n).value.trim()]));
+  $('device-api-save').disabled = true; $('device-api-error').hidden = true;
+  try {
+    await send(`/api/matrix/devices/${encodeURIComponent(deviceApiTerminal.device_id)}/device-api`, data, 'PUT');
+    form.reset(); $('device-api-dialog').close(); toast(`Direct access saved for ${deviceApiTerminal.name}.`); await loadTerminals();
+  } catch (error) { $('device-api-error').textContent = error.message; $('device-api-error').hidden = false; }
+  finally { $('device-api-save').disabled = false; }
+});
 // Edit Matrix terminal dialog
 let editingTerminal = null;
 function openEditTerminal(d) {
