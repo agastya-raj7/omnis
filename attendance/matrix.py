@@ -475,7 +475,8 @@ def mount_protocol(app, store, lan_networks=None, throttle=None):
             extra = sorted(fields.keys() - allowed)
             if extra:
                 # Newer firmware may add reply fields; log their names (never values) and ignore them.
-                log.info('Matrix updatecmd ignored fields=%s data_parts=%s', extra[:20], len(secret))
+                log.info('Matrix updatecmd ignored fields=%s data_parts=%s',
+                         [k for k in extra if re.fullmatch(r'[A-Za-z0-9_-]{1,40}', k)][:20], len(secret))
                 for key in extra:
                     del fields[key]
             elif secret:

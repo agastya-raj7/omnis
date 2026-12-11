@@ -196,6 +196,21 @@ class AccountTests(unittest.TestCase):
             self.assertEqual(home.post('/api/auth/login', headers=H, json={**login, 'password': 'Wrong-password-123'}).status_code, 401)
         self.assertIn('locked', home.post('/api/auth/login', headers=H, json=login).json()['detail'])
 
+    def test_signed_in_session_cannot_guess_password_or_code_without_limit(self):
+        """Security review 2026-12-11: five wrong guesses inside a session end that session."""
+        _, browser, _ = self.person('hr@parason.com', 'hr_admin')
+        for _ in range(4):
+            self.assertEqual(browser.post('/api/profile/recovery-codes', headers=H, json={'code': '000000'}).status_code, 403)
+        self.assertEqual(browser.get('/api/auth/me').status_code, 200)
+        self.assertEqual(browser.post('/api/profile/password', headers=H, json={'current_password': 'Wrong-password-123', 'new_password': 'Another-Good-Pass-9'}).status_code, 403)
+        self.assertEqual(browser.get('/api/auth/me').status_code, 401)  # fifth wrong guess ended the session
+        self.assertIn('auth.session_ended', [r['action'] for r in self.client.get('/api/audit', headers=self.admin).json()])
+        # Malformed input is refused cleanly, not with a server error.
+        fresh = self.new_client()
+        self.assertEqual(fresh.post('/api/auth/login', headers=H, json={'email': 1, 'password': 5}).status_code, 401)
+        self.assertEqual(fresh.post('/api/auth/login', headers=H, json={'email': 'hr@parason.com', 'password': PASSWORD}).status_code, 200)
+        self.assertEqual(fresh.post('/api/auth/mfa', headers=H, json={'code': ['1']}).status_code, 401)
+
     def test_session_idle_timeout(self):
         _, browser, _ = self.person('view@parason.com', 'viewer')
         self.assertEqual(browser.get('/api/auth/me').status_code, 200)
@@ -250,6 +265,12 @@ class AccountTests(unittest.TestCase):
         self.client.post('/api/matrix/devices', headers=self.admin, json={'id': 'm-west', 'name': 'W', 'site': 'West', 'model': 'ARGO FACEE',
             'firmware': 'V', 'serial_no': 'AABBCCDDEEF3', 'device_type': 8, 'address': '192.168.5.83'})
         self.assertEqual([d['device_id'] for d in tech.get('/api/matrix/devices').json()], ['m-north'])
+        # Security review 2026-12-11: the MAC (a terminal sign-in factor) and network internals go only to terminal managers.
+        self.assertEqual(tech.get('/api/matrix/devices').json()[0]['serial_no'], 'AABBCCDDEEF2')
+        _, watcher, _ = self.person('watch@parason.com', 'viewer', sites=['North'])
+        seen = watcher.get('/api/matrix/devices').json()
+        self.assertEqual([(d['device_id'], d['serial_no'], d['last_peer_ip'], d['generation']) for d in seen], [('m-north', '', None, '')])
+        self.assertEqual(watcher.get('/api/matrix/auth-rejections').json()['unknown_terminal'], None)
         self.assertEqual(tech.put('/api/matrix/devices/m-west/commands', headers=H, json={'enabled': True}).status_code, 404)
 
     def test_owner_safeguards_and_access_change_ends_sessions(self):

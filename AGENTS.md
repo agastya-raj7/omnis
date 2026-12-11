@@ -169,3 +169,18 @@ Obtain model, firmware, admin access, applicable vendor DAPI/PUSH documentation 
   7. Employee export workbook: strings_to_formulas/urls off (no formula injection).
 - Tests: 181 pass on SQLite and on throwaway PostgreSQL 17 (new tests reproduce each attack).
 - Still open from the review (later batches): nginx strict rate-limit bypass with a fake session cookie; account enumeration via lock message / reset-mail timing; unlimited TOTP guesses on recovery-code regeneration and current-password checks in a live session; terminal event timestamp/sequence poisoning + duplicate deliveries growth; face-read photo size/count caps; terminal metadata over-exposed to Viewers; export audit rows and data.export on the prefilled template; remove_face blocking a request thread; unpinned images/deps; verify profile uses the production database; no container memory limits; reset tokens in query strings; root-run units executing it-owned scripts. Then: black-box testing against a throwaway copy, and hardening.
+
+## 2026-12-11: Security fix batch 2 (BUILT, NOT YET DEPLOYED)
+- Migration 015_session_guess_limit (user_sessions.guess_failures). 185 tests pass on SQLite + throwaway PostgreSQL 17.
+- nginx (needs install + reload at deploy): new zone omnis_auth (30 r/m per address, in the shared omnis.parason.com.conf) applied unconditionally to /api/auth/(login|mfa|forgot|link) via a nested location in omnis.parason.io.conf; a fake session cookie no longer skips the sign-in limit. Syntax-tested on a copy of /etc/nginx.
+- Signed-in session: 5 wrong current-password / authenticator-code guesses (change password, regenerate recovery codes) end that session (audit auth.session_ended).
+- Non-string email/password/code -> clean 401 (was a 500).
+- Forgot-password mail is sent from a background thread (response time no longer reveals whether the account exists).
+- AuthThrottle: IPv6 keyed by /64; currently-locked entries are never evicted by a flood.
+- GET /api/matrix/devices: serial_no (MAC), previous_address, last_peer_ip, generation, last_sequence, device_api_address, rejected_attempts are blanked unless the caller has terminals.manage. GET /api/matrix/auth-rejections is site-scoped; unknown-ID attempts only for unrestricted users.
+- Exports write audit rows `data.exported` (punches.csv, attendance.csv, punch-import.xlsx, prefilled employee template).
+- PUSH face read: photos over 200 KB are ignored; diagnostics no longer log decoded leading bytes; updatecmd logs only well-formed field names.
+- remove_face (direct): one in flight per terminal; Device API timeout 30 s -> 10 s. copy_face cred_type must be an int.
+- Offline "create employee" now also inserts the employee_sites row (scoped lists could not see the person).
+- Deliberately NOT changed (owner to decide / accepted): the explicit "account is locked" message (reveals that an email has an account, kept for usability); setup/reset token in the link's query string (Cloudflare sees POST bodies as well, little gain); terminal event checks (future/old timestamps, sequence jumps, duplicate deliveries rows) - legitimate offline backlogs and wrong terminal clocks make blind rejection risky, needs a design with a review queue; requiring data.export for the prefilled employee template (HR Admins use it to edit).
+- Left for the hardening batch: container memory limits, pinned images/deps + lock file, separate database for the verify profile, root-owned copies of the timer scripts, delete dead relay code, old backups/env.before-* copies.

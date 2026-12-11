@@ -19,6 +19,8 @@ def only(payload, fields):
         raise ValueError('Unknown or unsupported fields')
 
 
+_DIRECT_BUSY, _DIRECT_BUSY_LOCK = set(), __import__('threading').Lock()
+
 class Management:
     def _lock(self, db, device_id):
         if self.pool is None:
@@ -34,6 +36,11 @@ class Management:
         from .accounts import actor
         db.execute('INSERT INTO audit(at,action,device_id,detail,actor) VALUES(?,?,?,?,?)',
                    (now(), action, device_id or '', detail, actor() if who is None else who))
+
+    def audit_export(self, kind, detail):
+        """Every data export leaves an audit row: who took what, with which filters."""
+        with self.connect() as db:
+            self._audit(db, 'data.exported', '', f'{kind}: {detail}'[:300])
 
     def employees(self, search='', after='', limit=100, group='', site=''):
         if not 1 <= limit <= 200 or len(search) > 200 or len(after) > 80 or len(site) > 200:
@@ -309,9 +316,16 @@ class Management:
                               'WHERE 1=1' + scope + ' ORDER BY d.site,d.name',
                               tuple(scope_params)).fetchall()
             rejected = self._rejection_summary(db, 24)
-        return [{**dict(row), 'face_supported': row['device_type'] == 8,
+        # Identity and network internals (the MAC is one of a terminal's sign-in factors) go only to
+        # people who manage terminals; everyone else gets the fields blanked.
+        from .accounts import CURRENT
+        who = CURRENT.get()
+        full = who is None or 'terminals.manage' in who.permissions
+        hidden = {} if full else {'serial_no': '', 'previous_address': None, 'address_changed_at': None, 'last_peer_ip': None,
+                                  'generation': '', 'last_sequence': None, 'device_api_address': None}
+        return [{**dict(row), **hidden, 'face_supported': row['device_type'] == 8,
                  'finger_supported': row['device_type'] == 7,
-                 'rejected_attempts': rejected.get(row['device_id']),
+                 'rejected_attempts': rejected.get(row['device_id']) if full else None,
                  'hardware_verification': 'pilot_unverified'} for row in rows]
 
     @staticmethod
@@ -338,8 +352,16 @@ class Management:
     def matrix_auth_rejections(self, hours=24):
         with self.connect() as db:
             summary = self._rejection_summary(db, hours)
+            from .accounts import scope_sql
+            scope, scope_params = scope_sql('d.site')
+            visible = {r['id'] for r in db.execute('SELECT d.id FROM devices d WHERE 1=1' + scope, tuple(scope_params))}
         unknown = summary.pop('', None)
-        return {'hours': hours, 'terminals': summary, 'unknown_terminal': unknown}
+        from .accounts import CURRENT
+        who = CURRENT.get()
+        unrestricted = who is None or who.sites is None
+        # Site-limited people see only their own terminals; attempts on unknown IDs only without a site limit.
+        return {'hours': hours, 'terminals': {k: v for k, v in summary.items() if k in visible},
+                'unknown_terminal': unknown if unrestricted else None}
 
     def enable_commands(self, device_id, enabled):
         if type(enabled) is not bool:
@@ -564,7 +586,7 @@ class Management:
             raise ValueError('use_library must be true or false')
         source_id = identifier(payload.get('source_device_id'), 'Source terminal ID') if not use_library or payload.get('source_device_id') else target_id
         cred_type = payload.get('cred_type', 4)
-        if cred_type not in self.FACE_CRED_TYPES or isinstance(cred_type, bool):
+        if type(cred_type) is not int or cred_type not in self.FACE_CRED_TYPES:
             raise ValueError('cred_type must be one of 4, 5, 6 or 7')
         if source_id == target_id and not use_library:
             raise ValueError('Choose two different terminals')
@@ -661,13 +683,23 @@ class Management:
                 return {'state': 'queued', 'route': 'push', 'operation': operation}
             api, user, version = self._device_api(db, device_id), assigned['terminal_user_id'], employee['device_version']
         import time as _time
-        code, remaining = api.delete_faces(user), None
-        if code == 0:
-            for _ in range(10):
-                _time.sleep(2)
-                remaining = api.template_count(user)
-                if remaining == 0:
-                    break
+        # One direct removal per terminal at a time, so repeated clicks (or a slow terminal) cannot tie up
+        # the request workers.
+        with _DIRECT_BUSY_LOCK:
+            if device_id in _DIRECT_BUSY:
+                raise Conflict('A face removal is already running on this terminal; wait for it to finish')
+            _DIRECT_BUSY.add(device_id)
+        try:
+            code, remaining = api.delete_faces(user), None
+            if code == 0:
+                for _ in range(10):
+                    _time.sleep(2)
+                    remaining = api.template_count(user)
+                    if remaining == 0:
+                        break
+        finally:
+            with _DIRECT_BUSY_LOCK:
+                _DIRECT_BUSY.discard(device_id)
         ok = code == 0 and remaining == 0
         moment = now()
         result = {'device_status': int(ok), 'route': 'device_api'}

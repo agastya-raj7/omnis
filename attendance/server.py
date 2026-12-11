@@ -3,6 +3,7 @@ import csv
 import io
 import json
 import logging
+import threading
 import os
 import secrets
 import sqlite3
@@ -366,7 +367,8 @@ def create_app(device_only=False):
         login_throttle.failure(login_throttle.keys(client_ip(request)))
         user, token = db.reset_request(body[0].get('email'))
         if user:
-            mail_link(db, user, token, 'reset')
+            # Sent in the background so the response time does not reveal whether the account exists.
+            threading.Thread(target=mail_link, args=(db, user, token, 'reset'), name='reset-mail', daemon=True).start()
         return {'message': 'If that email belongs to an active Omnis account, a reset link is on its way.'}
 
     # ---------------------------------------------------------------- my profile
@@ -514,6 +516,8 @@ def create_app(device_only=False):
     @app.get('/api/employees/import-template.xlsx', dependencies=[Depends(need('employees.edit'))])
     def employee_template(existing: bool = False, db=Depends(store)):
         name = 'omnis-employees.xlsx' if existing else 'omnis-employee-import-template.xlsx'
+        if existing:
+            db.audit_export('employees.xlsx', 'prefilled import template')
         return Response(db.employee_template(existing), media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
                         headers={'Content-Disposition': f'attachment; filename="{name}"'})
 
@@ -782,6 +786,7 @@ def create_app(device_only=False):
     @app.get('/api/reports/punch-import.xlsx', dependencies=[Depends(need('data.export'))])
     def punch_import(month: str, employee_group: str = '', employee_site: str = '', db=Depends(store)):
         workbook, rows, unmapped = db.payroll_punch_workbook(month, employee_group, employee_site)
+        db.audit_export('punch-import.xlsx', f'month={month} group={employee_group} site={employee_site} rows={rows}')
         import re as _re
         suffix = ''.join(f'-{_re.sub("[^A-Za-z0-9]+", "-", part).strip("-").lower()}' for part in (employee_group, employee_site) if part)
         return Response(workbook, media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -803,6 +808,7 @@ def create_app(device_only=False):
         fields = ['employee_id','employee_name','contractor_name','site','day','punches','in_count',
                   'out_count','unknown_count','identities','employees','person_days','terminals',
                   'unmapped_punches','first_punch','last_punch','unmapped_device_id','terminal_user_id','employee_group']
+        db.audit_export('attendance.csv', f"group_by={group_by} start={start} end={end} site={site} rows={len(result['items'])}")
         writer = csv.DictWriter(output, fieldnames=fields)
         writer.writeheader()
         for row in result['items']:
@@ -823,6 +829,7 @@ def create_app(device_only=False):
                before: int | None = None, start: str = '', end: str = '', omnis_employee_id: str = '',
                db=Depends(store)):
         rows = query_rows(device_id, employee_id, limit, before, db, start, end, omnis_employee_id)
+        db.audit_export('punches.csv', f'device={device_id} employee={employee_id or omnis_employee_id} start={start} end={end} rows={len(rows)}')
         output = io.StringIO()
         # New columns are appended so existing consumers keep their column positions.
         fields = ['id','device_id','site','source','event_id','employee_id','occurred_at','direction','received_at',

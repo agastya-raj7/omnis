@@ -165,6 +165,9 @@ class OfflineStorage:
                 name = required(payload.get('name'), 'name')
                 site = required(payload.get('site'), 'site')
                 db.execute('INSERT INTO employees(id,name,site,active,version,created_at,updated_at) VALUES(?,?,?,?,?,?,?)', (employee_id, name, site, 1, 1, moment, moment))
+                # Scoped lists read employee_sites; without this row site-limited staff could not see the person.
+                db.execute('INSERT INTO employee_sites(employee_id,site) SELECT ?,? WHERE EXISTS (SELECT 1 FROM sites WHERE name=?)',
+                           (employee_id, site, site))
                 self._audit(db, 'employee.imported', row['device_id'], employee_id)
             elif not existing:
                 raise NotFound('Employee not found')

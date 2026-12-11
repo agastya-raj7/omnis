@@ -281,6 +281,20 @@ class NetworkSecurityTests(unittest.TestCase):
         self.assertIn('status=1', self.login(self.connect(app, '192.168.5.99')).text)
         self.assertIn('status=1', self.login(terminal).text)
 
+    def test_ipv6_addresses_share_one_counter_per_64_and_locks_survive_floods(self):
+        from attendance.netpolicy import AuthThrottle
+        throttle = AuthThrottle(max_entries=16, clock=self.clock)
+        self.assertEqual(throttle.keys('2001:db8:1:2::1'), throttle.keys('2001:db8:1:2:ffff::9'))
+        self.assertNotEqual(throttle.keys('2001:db8:1:2::1'), throttle.keys('2001:db8:1:3::1'))
+        self.assertEqual(throttle.keys('203.0.113.5'), [('ip', '203.0.113.5')])
+        for i in range(30):  # rotating inside one /64 still reaches the per-address limit
+            throttle.failure(throttle.keys(f'2001:db8:1:2::{i + 1:x}'))
+        self.assertTrue(throttle.retry_after(throttle.keys('2001:db8:1:2::abcd')))
+        for i in range(200):  # a flood of other addresses does not flush the active lock
+            throttle.failure(throttle.keys(f'198.51.100.{i % 250 + 1}'))
+        self.assertTrue(throttle.retry_after(throttle.keys('2001:db8:1:2::abcd')))
+        self.assertLessEqual(len(throttle.entries), 16)
+
     def test_per_ip_lockout_and_credentialless_challenge(self):
         app = self.device_app()
         probe = self.connect(app, '203.0.113.60')

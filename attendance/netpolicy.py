@@ -139,6 +139,13 @@ class AuthThrottle:
     def keys(ip='', device='', serial=''):
         keys = []
         if ip:
+            # One IPv6 customer owns a whole /64, so rotating addresses inside it must not reset the count.
+            try:
+                parsed = ipaddress.ip_address(ip)
+                if parsed.version == 6 and not parsed.ipv4_mapped:
+                    ip = str(ipaddress.ip_network(f'{parsed}/64', strict=False).network_address) + '/64'
+            except ValueError:
+                pass
             keys.append(('ip', ip))
         if device:
             keys.append(('device', device[:128]))
@@ -165,7 +172,14 @@ class AuthThrottle:
     def _purge(self, moment):
         for key in [k for k, (_, start, locked) in self.entries.items() if locked <= moment and moment - start > self.window]:
             del self.entries[key]
-        while len(self.entries) >= self.max_entries:
+        # Evict the least recently updated entries, but never one that is currently locked:
+        # a flood of new addresses must not be able to flush active locks.
+        for key in list(self.entries):
+            if len(self.entries) < self.max_entries:
+                break
+            if self.entries[key][2] <= moment:
+                del self.entries[key]
+        while len(self.entries) >= self.max_entries:  # every entry locked: bounded memory still wins
             self.entries.popitem(last=False)
 
     def failure(self, keys):

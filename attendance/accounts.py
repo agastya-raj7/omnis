@@ -587,9 +587,11 @@ class Accounts:
         """Password step. Returns (token, stage) or raises PermissionError with a generic message."""
         generic = PermissionError('Email or password is incorrect')
         try:
+            if not isinstance(email, str):
+                raise ValueError('email')
             email = clean_email(email)
         except ValueError:
-            verify_password(password or '', _DUMMY_HASH)
+            verify_password(password if isinstance(password, str) else '', _DUMMY_HASH)
             raise generic from None
         if not isinstance(password, str) or len(password) > 128:
             raise generic
@@ -695,6 +697,7 @@ class Accounts:
             if user['mfa_locked_until'] and user['mfa_locked_until'] > now():
                 db.execute('DELETE FROM user_sessions WHERE id=?', (session['id'],))
                 return None
+            code = code if isinstance(code, str) else ''
             normalized = normalise_code(code)
             step = totp_match(self.vault.open(user['totp_secret']), (code or '').strip().replace(' ', ''),
                               user['totp_last_step'], clock) if len(normalized) == 6 and normalized.isdigit() else None
@@ -775,23 +778,44 @@ class Accounts:
     def change_password(self, principal, current, new):
         with self.connect() as db:
             user = self._user_row(db, principal.user_id)
-            if not isinstance(current, str) or not verify_password(current, user['password_hash']):
-                raise PermissionError('Your current password is incorrect')
-            check_password_rules(new, user['email'], user['name'])
-            if verify_password(new, user['password_hash']):
-                raise ValueError('Choose a password different from the current one')
-            db.execute('UPDATE users SET password_hash=?,password_changed_at=?,updated_at=? WHERE id=?',
-                       (hash_password(new), now(), now(), principal.user_id))
-            db.execute('DELETE FROM user_sessions WHERE user_id=? AND id<>?', (principal.user_id, principal.session_id))
-            self._audit(db, 'user.password_changed', '', user['email'])
-            return dict(user)
+            wrong = not isinstance(current, str) or not verify_password(current, user['password_hash'])
+            if not wrong:
+                check_password_rules(new, user['email'], user['name'])
+                if verify_password(new, user['password_hash']):
+                    raise ValueError('Choose a password different from the current one')
+                db.execute('UPDATE users SET password_hash=?,password_changed_at=?,updated_at=? WHERE id=?',
+                           (hash_password(new), now(), now(), principal.user_id))
+                db.execute('DELETE FROM user_sessions WHERE user_id=? AND id<>?', (principal.user_id, principal.session_id))
+                self._audit(db, 'user.password_changed', '', user['email'])
+                return dict(user)
+        self._secret_guess_failed(principal, 'password')
+        raise PermissionError('Your current password is incorrect')
+
+    def _secret_guess_failed(self, principal, what):
+        """A signed-in session got its own password or authenticator code wrong. Five in a row end
+        that session, so a stolen or borrowed session cannot be used to guess them without limit."""
+        with self.connect() as db:
+            if self.pool is None:
+                db.execute('BEGIN IMMEDIATE')
+            row = db.execute('SELECT * FROM user_sessions WHERE id=?' + (' FOR UPDATE' if self.pool else ''), (principal.session_id,)).fetchone()
+            if not row:
+                return
+            failures = row['guess_failures'] + 1
+            if failures >= MAX_FAILED_LOGINS:
+                db.execute('DELETE FROM user_sessions WHERE id=?', (row['id'],))
+                self._audit(db, 'auth.session_ended', '', f'{MAX_FAILED_LOGINS} wrong {what} attempts inside a signed-in session', who=principal.email)
+            else:
+                db.execute('UPDATE user_sessions SET guess_failures=? WHERE id=?', (failures, row['id']))
 
     def regenerate_recovery_codes(self, principal, code, clock=time.time):
         with self.connect() as db:
             user = self._user_row(db, principal.user_id)
-            step = totp_match(self.vault.open(user['totp_secret']), (code or '').strip(), user['totp_last_step'], clock)
-            if not step:
-                raise PermissionError('That authenticator code didn’t match')
+            code = code if isinstance(code, str) else ''
+            step = totp_match(self.vault.open(user['totp_secret']), code.strip(), user['totp_last_step'], clock)
+        if not step:
+            self._secret_guess_failed(principal, 'authenticator code')
+            raise PermissionError('That authenticator code didn’t match')
+        with self.connect() as db:
             codes = new_recovery_codes()
             db.execute('UPDATE users SET totp_last_step=? WHERE id=?', (step, principal.user_id))
             db.execute('DELETE FROM recovery_codes WHERE user_id=?', (principal.user_id,))

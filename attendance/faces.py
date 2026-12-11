@@ -37,6 +37,8 @@ def decode_photo(value):
     if isinstance(value, (bytes, bytearray)):
         return bytes(value) if is_jpeg(value) else None
     text = re.sub(r'\s', '', str(value))
+    if len(text) > MAX_PHOTO * 2 + 16:  # larger than a 200 KB photo in hex: not a face photo, do not decode
+        return None
     candidates = []
     if re.fullmatch(r'[0-9A-Fa-f]+', text) and len(text) % 2 == 0:
         candidates.append(lambda: bytes.fromhex(text))
@@ -47,7 +49,7 @@ def decode_photo(value):
             data = decode()
         except (ValueError, TypeError):
             continue
-        if is_jpeg(data):
+        if is_jpeg(data) and len(data) <= MAX_PHOTO:
             return data
     return None
 
@@ -57,11 +59,7 @@ def describe(value):
     text = re.sub(r'\s', '', str(value))
     alphabet = 'hex' if re.fullmatch(r'[0-9A-Fa-f]*', text) else 'base64' if re.fullmatch(r'[A-Za-z0-9+/=]*', text) else \
         'base64url' if re.fullmatch(r'[A-Za-z0-9_=-]*', text) else 'other'
-    try:
-        head = base64.b64decode(text[:8] + '=' * (-len(text[:8]) % 4))[:3].hex()
-    except (ValueError, TypeError):
-        head = '?'
-    return f'len={len(text)} alphabet={alphabet} b64head={head}'
+    return f'len={len(text)} alphabet={alphabet}'
 
 
 class FaceVault:
@@ -104,7 +102,7 @@ MAX_RESPONSE = 512 * 1024       # a face photo is <= 200 KB; never read an unbou
 class DeviceAPI:
     """Minimal COSEC Device API client (HTTP Digest, no proxy)."""
 
-    def __init__(self, address, username, password, timeout=30):
+    def __init__(self, address, username, password, timeout=10):
         self.base = f'http://{check_address(address)}'
         manager = urllib.request.HTTPPasswordMgrWithDefaultRealm()
         manager.add_password(None, self.base, username, password)
