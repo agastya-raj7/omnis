@@ -156,7 +156,7 @@ Obtain model, firmware, admin access, applicable vendor DAPI/PUSH documentation 
 - Finding: terminals APPEND a face on every write (PUSH cmd 4 and Device API set; no replace/slot option), which is why OFBA - 1 holds 4 faces for PMI-1698. Proposed fix (owner deferred, "work on these later"): every send = delete person's faces, wait ~10 s, write one photo, verify count; one Omnis face per employee (first good capture, changed only by admin); "Update all terminals" button when it changes. Not implemented.
 - All four terminals silent since 2026-12-10 (LC- 2 last 16:52 UTC, OFBA ~08:40 UTC); Omnis services healthy.
 
-## 2026-12-11: Security review (code) + fix batch 1 (BUILT, NOT YET DEPLOYED)
+## 2026-12-11: Security review (code) + fix batch 1 (DEPLOYED 10:29 UTC after backup backups/omnis-20261211T102831-1507774.dump; migration 014 applied, 4 users / 42 punches intact, app+matrix healthy)
 - Owner set focus: security code review, black-box attack testing, hardening against unknown flaws. Four read-only reviews (auth/RBAC, terminal listener, portal API, frontend+deployment); no critical finding, no auth bypass, no SQLi, no XSS, RBAC/scope sound on all routes.
 - LIVE change 2026-12-11 (owner approved): the public omnis.parason.com nginx site was removed. `deploy/nginx/omnis.parason.com.conf` now holds only the shared log format / rate-limit zones (used by the .io site) and the reject-all catch-alls on 80/443 (444 / ssl_reject_handshake). Previous live copy: backups/nginx-omnis.parason.com.<ts>. Verified: tunnel listener portal 200, push 401. The .com Let's Encrypt cert is now unused (no renewal needed). ufw still allows 80/443 (they serve nothing).
 - Fix batch 1 (migration 014_login_lockout_hardening):
