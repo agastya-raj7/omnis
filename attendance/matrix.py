@@ -24,6 +24,50 @@ EVENT_KEYS = IDENTITY | {'seq-no', 'evt_id', 'date-dd', 'date-mm', 'date-yyyy', 
 ACK_KEYS = IDENTITY | {'status', 'cmd-id', 'config-id', 'user-id', 'face-no', 'finger-no', 'palm-no', 'card-1', 'card-2',
                        'cred-type', 'format'}
 FACE_OPERATIONS = ('face_read', 'face_write')
+MAX_XML_ELEMENTS, MAX_XML_DEPTH = 100, 4
+
+
+def parse_device_xml(raw):
+    """Parse a terminal's updatecmd XML defensively; return the root element.
+
+    Only plain UTF-8 without any DTD/entity/processing markup is accepted. The byte test for "<!"
+    alone was bypassable with UTF-16 (expat auto-detects it), which allowed entity expansion.
+    Element count and depth are enforced WHILE parsing, so an oversized tree is never built.
+    """
+    try:
+        text = raw.decode('utf-8', 'strict')
+    except UnicodeDecodeError:
+        raise ValueError('Unexpected device body') from None
+    text = text.lstrip('\ufeff \t\r\n')
+    declaration = re.match(r'<\?xml[^>]{0,100}\?>', text)
+    if declaration:
+        encoding = re.search(r'encoding\s*=\s*["\']([^"\']*)["\']', declaration.group(0))
+        if encoding and encoding.group(1).lower() not in ('utf-8', 'utf8'):
+            raise ValueError('Unexpected device body')
+        text = text[declaration.end():]
+    if '\x00' in text or '<!' in text or '<?' in text:
+        raise ValueError('Unexpected device body')
+    parser, count, depth, root = ET.XMLPullParser(events=('start', 'end')), 0, 0, None
+    data = text.encode('utf-8')
+    try:
+        for offset in range(0, len(data), 65536):
+            parser.feed(data[offset:offset + 65536])
+            for event, element in parser.read_events():
+                if event == 'start':
+                    count, depth = count + 1, depth + 1
+                    root = element if root is None else root
+                    if count > MAX_XML_ELEMENTS or depth > MAX_XML_DEPTH:
+                        raise ValueError('Invalid device XML')
+                else:
+                    depth -= 1
+        parser.close()
+    except ET.ParseError:
+        raise ValueError('Malformed device XML') from None
+    if root is None or depth != 0 or root.tag not in ('update-cmd', 'api'):
+        raise ValueError('Invalid device XML')
+    return root
+
+
 COMMAND_IDS = {'face_read': 3, 'face_write': 4, 'face_delete': 2}
 
 # Face copy relay: template data read from one terminal waits here, in this process's memory
@@ -357,10 +401,10 @@ def mount_protocol(app, store, lan_networks=None, throttle=None):
         except (ValueError, UnicodeError, binascii.Error):
             await run_in_threadpool(throttle.failure, throttle.keys(source))
             raise unauthorized from None
-        # Lockout is checked before any credential comparison.
-        wait = throttle.retry_after(throttle.keys(source, username), source)
-        if wait:
-            raise locked(wait)
+        # Only the per-source-IP lock (checked above) is enforced. Terminal tokens are 256-bit random,
+        # so a lock keyed on the claimed terminal ID or serial stops no guessing attack; it only let
+        # anyone on the Internet lock a real terminal out by naming its ID (security review 2026-12-11).
+        # Failures are still counted per identity for the audit trail.
         secure = request.url.scheme == 'https'
         peer, reason = await run_in_threadpool(store().matrix_authenticate, source, username, password, secure, lan_networks)
         if not peer:
@@ -380,9 +424,6 @@ def mount_protocol(app, store, lan_networks=None, throttle=None):
         def authenticate(values):
             serial = values.get('serial-no', '')
             kind = integer(values, 'device-type', 0, 8)
-            wait = throttle.retry_after(throttle.keys(serial=serial), source)
-            if wait:
-                raise locked(wait)
             device, reason = store().matrix_authenticate(source, username, password, secure, lan_networks, serial, kind)
             if not device:
                 reject(source, username, reason, serial)
@@ -398,14 +439,10 @@ def mount_protocol(app, store, lan_networks=None, throttle=None):
         if raw:
             if bytes(raw).lstrip().startswith(b'<'):
                 # Only updatecmd carries biometric XML; its data is never persisted.
-                if action != 'updatecmd' or b'<!' in raw:
+                if action != 'updatecmd':
                     raise ValueError('Unexpected device body')
-                try:
-                    root = ET.fromstring(bytes(raw))
-                except ET.ParseError:
-                    raise ValueError('Malformed device XML') from None
-                if root.tag not in ('update-cmd', 'api') or len(list(root.iter())) > 100:
-                    raise ValueError('Invalid device XML')
+                # Off the event loop: a large body must not stall every other terminal.
+                root = await run_in_threadpool(parse_device_xml, bytes(raw))
                 for element in root:
                     if element.tag == 'data' or element.tag.startswith('data-') or element.tag == 'compressed-palm-1':
                         # Biometric parts: only the face library (encrypted) keeps face photos; never logged.

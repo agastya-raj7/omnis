@@ -335,7 +335,7 @@ class ApiTests(unittest.TestCase):
         self.client.post('/api/employees',headers=self.auth,json={'id':'E1','name':'Test Person','site':'Test'})
         api='/api/matrix/devices/matrix-2/device-api'
         self.assertEqual(self.client.get(api,headers=self.auth).json(),{'configured':False})
-        for bad in ({'address':'8.8.8.8','password':'x'},{'address':'127.0.0.1','password':'x'},{'address':'192.168.4.177'},
+        for bad in ({'address':'172.18.0.5','password':'x'},{'address':'192.168.10.2','password':'x'},{'address':'10.1.2.3','password':'x'},{'address':'8.8.8.8','password':'x'},{'address':'127.0.0.1','password':'x'},{'address':'192.168.4.177'},
                     {'address':'192.168.4.177','password':'x','extra':1},{'address':'not-an-ip','password':'x'}):
             self.assertEqual(self.client.put(api,headers=self.auth,json=bad).status_code,400,bad)
         saved=self.client.put(api,headers=self.auth,json={'address':'192.168.4.177','password':'S3cret-pass'})
@@ -442,6 +442,11 @@ class ApiTests(unittest.TestCase):
                 self.assertNotIn(b'SYNTHETIC_BIOMETRIC_MARKER',database.read_bytes())
             malicious=b'<!DOCTYPE x [<!ENTITY a "bad">]><api></api>'
             self.assertEqual(device.post('/matrix/push/updatecmd',params=identity,headers=auth,content=malicious).status_code,400)
+            # Security review 2026-12-11: the same DTD in UTF-16 slipped past the byte check and expanded entities.
+            bomb='<!DOCTYPE r [<!ENTITY a "'+'A'*2000+'">]><api><x>'+'&a;'*200+'</x></api>'
+            for body in (bomb.encode('utf-16-le'),bomb.encode('utf-16'),b'<?xml version="1.0" encoding="utf-16"?><api></api>',
+                         b'<api>'+b'<a/>'*200+b'</api>',b'<api><a><b><c><d><e/></d></c></b></a></api>',b'<api><?pi x?></api>'):
+                self.assertEqual(device.post('/matrix/push/updatecmd',params=identity,headers=auth,content=body).status_code,400)
             event={**identity,'seq-no':'1','evt_id':'101','date-yyyy':'2025','date-mm':'10','date-dd':'30',
                 'time-hh':'3','time-mm':'0','time-ss':'0','field-1':'123','field-3':'1','field-5':'T001'}
             self.assertIn('<status>1</status>',device.get('/matrix/push/setevent',params=event,headers=auth).text)

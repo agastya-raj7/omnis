@@ -155,6 +155,47 @@ class AccountTests(unittest.TestCase):
             self.assertEqual(other.post('/api/auth/mfa', headers=H, json={'code': '123456'}).status_code, 401)
         self.assertIn('locked', other.post('/api/auth/login', headers=H, json={'email': 'hr@parason.com', 'password': PASSWORD}).json()['detail'])
 
+    def test_password_reentry_does_not_reset_the_code_lock(self):
+        """Security review 2026-12-11: sign in, 4 wrong codes, sign in again ... must still lock at 5."""
+        hr, _, _ = self.person('hr@parason.com', 'hr_admin')
+        attacker = self.new_client()
+        login = {'email': 'hr@parason.com', 'password': PASSWORD}
+        self.assertEqual(attacker.post('/api/auth/login', headers=H, json=login).status_code, 200)
+        for _ in range(4):
+            self.assertEqual(attacker.post('/api/auth/mfa', headers=H, json={'code': '123456'}).status_code, 401)
+        self.assertEqual(attacker.post('/api/auth/login', headers=H, json=login).status_code, 200)  # password again
+        self.assertEqual(attacker.post('/api/auth/mfa', headers=H, json={'code': '123456'}).status_code, 401)  # 5th in total
+        locked = attacker.post('/api/auth/login', headers=H, json=login)
+        self.assertEqual(locked.status_code, 401)
+        self.assertIn('locked', locked.json()['detail'])
+        # A full sign-in clears the code counter: 4 wrong, 1 right, then 4 wrong again never locks.
+        self.assertEqual(self.client.post(f"/api/users/{hr['id']}/unlock", headers=self.admin).status_code, 200)
+        self.assertEqual(attacker.post('/api/auth/login', headers=H, json=login).status_code, 200)
+        for _ in range(4):
+            self.assertEqual(attacker.post('/api/auth/mfa', headers=H, json={'code': '123456'}).status_code, 401)
+        self.assertEqual(attacker.post('/api/auth/mfa', headers=H, json={'code': self.code('hr@parason.com', 1)}).status_code, 200)
+        self.assertEqual(attacker.post('/api/auth/login', headers=H, json=login).status_code, 200)
+        for _ in range(4):  # counter restarted at the full sign-in, so these four do not lock
+            self.assertEqual(attacker.post('/api/auth/mfa', headers=H, json={'code': '123456'}).status_code, 401)
+        self.assertEqual(attacker.post('/api/auth/login', headers=H, json=login).status_code, 200)
+
+    def test_stranger_cannot_lock_the_user_out_at_their_own_address(self):
+        """Wrong passwords from an unknown address lock that route only; the user's known address still works."""
+        from fastapi.testclient import TestClient
+        self.person('hr@parason.com', 'hr_admin')  # full sign-in from the default test address
+        stranger = TestClient(self.app, client=('203.0.113.77', 40000))
+        login = {'email': 'hr@parason.com', 'password': PASSWORD}
+        for _ in range(5):
+            self.assertEqual(stranger.post('/api/auth/login', headers=H, json={**login, 'password': 'Wrong-password-123'}).status_code, 401)
+        self.assertIn('locked', stranger.post('/api/auth/login', headers=H, json=login).json()['detail'])
+        home = self.new_client()
+        self.assertEqual(home.post('/api/auth/login', headers=H, json=login).status_code, 200)
+        self.assertEqual(home.post('/api/auth/mfa', headers=H, json={'code': self.code('hr@parason.com', 1)}).status_code, 200)
+        # Wrong passwords from the known address are still limited, on their own counter.
+        for _ in range(5):
+            self.assertEqual(home.post('/api/auth/login', headers=H, json={**login, 'password': 'Wrong-password-123'}).status_code, 401)
+        self.assertIn('locked', home.post('/api/auth/login', headers=H, json=login).json()['detail'])
+
     def test_session_idle_timeout(self):
         _, browser, _ = self.person('view@parason.com', 'viewer')
         self.assertEqual(browser.get('/api/auth/me').status_code, 200)
@@ -331,6 +372,22 @@ class AccountTests(unittest.TestCase):
         # Pre-filled template round-trips existing employees.
         filled = load_workbook(BytesIO(self.client.get('/api/employees/import-template.xlsx?existing=true', headers=self.admin).content))['Employees']
         self.assertIn(['W-10', 'Ramesh Patil', 'Worker', 'North', 'South'], [[c.value for c in row][:5] for row in filled.iter_rows(min_row=2)])
+        # Security review 2026-12-11: a name starting with '=' is exported as text, never as a live formula.
+        self.assertEqual(self.client.put('/api/employees/W-10', headers=self.admin, json={
+            **{k: w[k] for k in ('id', 'sites', 'site', 'employee_group', 'contractor_name')}, 'name': '=HYPERLINK("http://x","y")',
+            'active': True, 'version': w['version']}).status_code, 200)
+        raw = load_workbook(BytesIO(self.client.get('/api/employees/import-template.xlsx?existing=true', headers=self.admin).content))['Employees']
+        cell = next(row[1] for row in raw.iter_rows(min_row=2) if row[0].value == 'W-10')
+        self.assertEqual((cell.value, cell.data_type), ('=HYPERLINK("http://x","y")', 's'))
+        # Decompression bomb: a small zip that inflates past the limit is refused before openpyxl reads it.
+        import zipfile
+        bomb = BytesIO()
+        with zipfile.ZipFile(bomb, 'w', zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr('xl/sharedStrings.xml', b'0' * (40 * 1024 * 1024))
+        self.assertLess(len(bomb.getvalue()), 1024 * 1024)
+        refused = self.client.post('/api/employees/import', headers={**self.admin, 'Content-Type': xlsx['Content-Type']}, content=bomb.getvalue())
+        self.assertEqual(refused.status_code, 400)
+        self.assertIn('too large', refused.json()['error'])
         # Not an xlsx, and a site-limited HR Admin cannot import into other sites.
         self.assertEqual(self.client.post('/api/employees/import', headers=self.admin, content=b'name,site').status_code, 400)
         _, hr, _ = self.person('hr@parason.com', 'hr_admin', sites=['South'])

@@ -245,15 +245,19 @@ class NetworkSecurityTests(unittest.TestCase):
             self.assertEqual(response.status_code, 401)
             bodies.add((response.text, tuple(sorted((k, v) for k, v in response.headers.items() if k != 'content-length'))))
         self.assertEqual(len(bodies), 1)  # No hint about which part failed.
-        for _ in range(7):
+        for _ in range(25):  # Per-IP limit is 30 failures; identity (terminal ID/serial) locks are not enforced.
             self.assertEqual(self.login(attacker, wrong).status_code, 401)
-        locked = self.login(attacker, self.basic)  # Correct credentials are not even checked while locked.
-        self.assertEqual(locked.status_code, 429)
-        self.assertTrue(1 <= int(locked.headers['Retry-After']) <= 900)
-        self.assertEqual(self.login(attacker, wrong).text, locked.text)
+        # The attacker never locks the terminal ID: the real terminal signs in from another address meanwhile.
+        self.assertIn('status=1', self.login(self.connect(app, '192.168.5.82')).text)
         # An unknown ID is indistinguishable from a known one with a wrong password.
         unknown = self.login(attacker, self.basic_auth('ghost', 'x'))
         self.assertEqual((unknown.status_code, unknown.text), (401, next(iter(bodies))[0]))
+        for _ in range(2):
+            self.assertEqual(self.login(attacker, wrong).status_code, 401)
+        locked = self.login(attacker, self.basic)  # Correct credentials are not even checked while the IP is locked.
+        self.assertEqual(locked.status_code, 429)
+        self.assertTrue(1 <= int(locked.headers['Retry-After']) <= 900)
+        self.assertEqual(self.login(attacker, wrong).text, locked.text)
         self.clock.value += 901
         # A fresh office IP that never authenticated: the device-ID lock has expired, success clears counters.
         office = self.connect(app, '192.168.5.81')
@@ -273,7 +277,8 @@ class NetworkSecurityTests(unittest.TestCase):
         for i in range(12):
             self.connect(app, f'198.51.100.{i + 1}')  # distinct IPs so the per-IP lock does not trigger
             self.login(self.devices[-1], wrong)
-        self.assertEqual(self.login(self.connect(app, '192.168.5.99')).status_code, 429)
+        # Naming a terminal's ID with wrong passwords locks nobody else out, even at a new address (e.g. after a restart).
+        self.assertIn('status=1', self.login(self.connect(app, '192.168.5.99')).text)
         self.assertIn('status=1', self.login(terminal).text)
 
     def test_per_ip_lockout_and_credentialless_challenge(self):

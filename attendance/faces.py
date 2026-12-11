@@ -78,13 +78,27 @@ class FaceVault:
 
 
 def check_address(address):
+    """A terminal's own office address: IPv4 inside OMNIS_LAN_NETWORKS (the terminal networks).
+
+    Any private address used to be accepted, which let a Terminal Manager aim face photos at the
+    Docker bridge, the server itself or any other internal host (security review 2026-12-11).
+    """
+    from .netpolicy import in_networks, parse_lan_networks
     try:
         ip = ipaddress.ip_address(address)
     except ValueError:
         raise ValueError('Device API address must be an IP address such as 192.168.4.177') from None
-    if ip.version != 4 or not ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_unspecified:
-        raise ValueError('Device API address must be a private office IPv4 address')
+    if ip.version != 4 or not in_networks(str(ip), parse_lan_networks(os.environ.get('OMNIS_LAN_NETWORKS'))):
+        raise ValueError('Device API address must be a terminal address on the office network')
     return str(ip)
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):  # a terminal never redirects; refuse to be sent elsewhere
+        return None
+
+
+MAX_RESPONSE = 512 * 1024       # a face photo is <= 200 KB; never read an unbounded reply
 
 
 class DeviceAPI:
@@ -94,21 +108,32 @@ class DeviceAPI:
         self.base = f'http://{check_address(address)}'
         manager = urllib.request.HTTPPasswordMgrWithDefaultRealm()
         manager.add_password(None, self.base, username, password)
-        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect(),
                                                   urllib.request.HTTPDigestAuthHandler(manager))
         self.timeout = timeout
+        self.primed = False
 
     def _call(self, path, data=None):
         request = urllib.request.Request(self.base + path, data=data, method='POST' if data is not None else 'GET')
         if data is not None:
             request.add_header('Content-Type', 'application/octet-stream')
+        if data is not None and not self.primed:
+            # Complete one authenticated GET first, so a face photo is only ever sent to a host that
+            # has proved it knows the terminal's login (Digest), never in an unauthenticated first try.
+            self._call('/device.cgi/date-time?action=get')
         try:
             with self.opener.open(request, timeout=self.timeout) as response:
-                return response.headers, response.read()
+                body = response.read(MAX_RESPONSE + 1)
+                if len(body) > MAX_RESPONSE:
+                    raise ValueError('The terminal sent an unexpectedly large reply')
+                self.primed = True
+                return response.headers, body
         except urllib.error.HTTPError as error:
             if error.code == 401:
                 raise PermissionError('The terminal refused the Device API login') from None
-            return error.headers, error.read()
+            if 300 <= error.code < 400:
+                raise ValueError('The terminal address answered with a redirect; it is not a terminal') from None
+            return error.headers, error.read(MAX_RESPONSE)
 
     @staticmethod
     def _user(user_id):

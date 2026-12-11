@@ -425,7 +425,7 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(len(self.store.employees()['items']),1)
         with self.store.connect() as db:
             rows=db.execute('SELECT * FROM schema_migrations ORDER BY version').fetchall()
-            self.assertEqual([r['version'] for r in rows],[1,2,3,4,5,6,7,8,9,10,11,12,13])
+            self.assertEqual([r['version'] for r in rows],[1,2,3,4,5,6,7,8,9,10,11,12,13,14])
             self.assertTrue(all(len(r['checksum'])==64 for r in rows))
 
 

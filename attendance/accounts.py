@@ -44,6 +44,7 @@ ABSOLUTE_SECONDS = 12 * 3600
 PENDING_SECONDS = 10 * 60
 MAX_FAILED_LOGINS = 5
 LOCK_SECONDS = 15 * 60
+KNOWN_IP_SECONDS = 30 * 24 * 3600  # an address counts as the user's own for 30 days after a full sign-in
 SETUP_TOKEN_HOURS = 24
 RESET_TOKEN_HOURS = 1
 COMMON_PASSWORDS = {'password1234', 'password@123', 'parason@1234', 'parason12345', 'omnis1234567', 'qwerty123456',
@@ -363,7 +364,7 @@ class Accounts:
                 'sites': sites, 'contractor_name': row['contractor_name'],
                 'can_export': row['role'] == 'owner' or (row['role'] in EXPORT_ROLES and bool(row['can_export'])),
                 'active': bool(row['active']), 'password_set': bool(row['password_hash']),
-                'mfa_enabled': bool(row['totp_enabled']), 'locked_until': row['locked_until'],
+                'mfa_enabled': bool(row['totp_enabled']), 'locked_until': max(row['locked_until'] or '', row['mfa_locked_until'] or '') or None,
                 'last_login_at': row['last_login_at'], 'last_login_ip': row['last_login_ip'],
                 'password_changed_at': row['password_changed_at'], 'created_at': row['created_at'],
                 'setup_pending': bool(pending and pending['expires_at'] > now()) and not row['password_hash'],
@@ -484,7 +485,8 @@ class Accounts:
     def unlock_user(self, user_id):
         with self.connect() as db:
             row = self._user_row(db, user_id)
-            db.execute('UPDATE users SET failed_logins=0,locked_until=NULL,updated_at=? WHERE id=?', (now(), user_id))
+            db.execute('UPDATE users SET failed_logins=0,locked_until=NULL,mfa_failed=0,mfa_locked_until=NULL,updated_at=? WHERE id=?', (now(), user_id))
+            db.execute('UPDATE user_login_ips SET failed=0,locked_until=NULL WHERE user_id=?', (user_id,))
             self._audit(db, 'user.unlocked', '', row['email'])
             return self._public_user(db, self._user_row(db, user_id))
 
@@ -520,7 +522,7 @@ class Accounts:
         with self.connect() as db:
             row = db.execute('SELECT * FROM users WHERE email=?', (email,)).fetchone()
             if row:
-                db.execute("UPDATE users SET role='owner',all_sites=1,active=1,failed_logins=0,locked_until=NULL,updated_at=? WHERE id=?",
+                db.execute("UPDATE users SET role='owner',all_sites=1,active=1,failed_logins=0,locked_until=NULL,mfa_failed=0,mfa_locked_until=NULL,updated_at=? WHERE id=?",
                            (now(), row['id']))
                 token = self._issue_token(db, row['id'], 'setup' if not row['password_hash'] else 'reset')
                 self._audit(db, 'user.owner_recovered_cli', '', email)
@@ -548,7 +550,7 @@ class Accounts:
             check_password_rules(password, row['email'], row['name'])
             moment = now()
             db.execute('UPDATE user_tokens SET used_at=? WHERE id=?', (moment, row['id']))
-            db.execute('UPDATE users SET password_hash=?,password_changed_at=?,failed_logins=0,locked_until=NULL,updated_at=? WHERE id=?',
+            db.execute('UPDATE users SET password_hash=?,password_changed_at=?,failed_logins=0,locked_until=NULL,mfa_failed=0,mfa_locked_until=NULL,updated_at=? WHERE id=?',
                        (hash_password(password), moment, moment, row['user_id']))
             db.execute('DELETE FROM user_sessions WHERE user_id=?', (row['user_id'],))
             self._audit(db, 'user.password_set' if row['purpose'] == 'setup' else 'user.password_reset', '', '', who=row['email'])
@@ -592,24 +594,43 @@ class Accounts:
         if not isinstance(password, str) or len(password) > 128:
             raise generic
         error = None
+        locked_message = PermissionError('Too many wrong attempts. This account is locked for 15 minutes, or until an Owner unlocks it.')
         with self.connect() as db:
-            row = db.execute('SELECT * FROM users WHERE email=?', (email,)).fetchone()
+            if self.pool is None:
+                db.execute('BEGIN IMMEDIATE')
+            # Row lock: concurrent attempts must not lose failure-count updates.
+            row = db.execute('SELECT * FROM users WHERE email=?' + (' FOR UPDATE' if self.pool else ''), (email,)).fetchone()
+            moment = now()
+            # An address this user fully signed in from recently is counted on its own, so a stranger
+            # who locks the account with wrong passwords does not lock the real user out.
+            known = row and db.execute('SELECT * FROM user_login_ips WHERE user_id=? AND ip=? AND last_success>?',
+                                       (row['id'], ip[:64], later(-KNOWN_IP_SECONDS))).fetchone()
             if not row or not row['password_hash']:
                 verify_password(password, _DUMMY_HASH)
                 error = generic
-            elif row['locked_until'] and row['locked_until'] > now():
-                error = PermissionError('Too many wrong attempts. This account is locked for 15 minutes, or until an Owner unlocks it.')
+            elif row['mfa_locked_until'] and row['mfa_locked_until'] > moment:
+                error = locked_message  # Someone with the password is guessing codes: nobody gets past this.
+            elif (known['locked_until'] and known['locked_until'] > moment) if known else (row['locked_until'] and row['locked_until'] > moment):
+                error = locked_message
             elif not verify_password(password, row['password_hash']):
-                failures = row['failed_logins'] + 1
+                failures = (known['failed'] if known else row['failed_logins']) + 1
                 locked = later(LOCK_SECONDS) if failures >= MAX_FAILED_LOGINS else None
-                db.execute('UPDATE users SET failed_logins=?,locked_until=? WHERE id=?', (0 if locked else failures, locked, row['id']))
+                if known:
+                    db.execute('UPDATE user_login_ips SET failed=?,locked_until=? WHERE user_id=? AND ip=?',
+                               (0 if locked else failures, locked, row['id'], ip[:64]))
+                else:
+                    db.execute('UPDATE users SET failed_logins=?,locked_until=? WHERE id=?', (0 if locked else failures, locked, row['id']))
                 self._audit(db, 'auth.password_failed', '', f'ip={ip}' + (' locked' if locked else ''), who=email)
                 error = generic
             elif not row['active']:
                 self._audit(db, 'auth.inactive_user', '', f'ip={ip}', who=email)
                 error = PermissionError('This account is deactivated. Contact an Owner.')
             else:
-                db.execute('UPDATE users SET failed_logins=0,locked_until=NULL WHERE id=?', (row['id'],))
+                # The second-factor counter (mfa_failed) is deliberately NOT reset here.
+                if known:
+                    db.execute('UPDATE user_login_ips SET failed=0,locked_until=NULL WHERE user_id=? AND ip=?', (row['id'], ip[:64]))
+                else:
+                    db.execute('UPDATE users SET failed_logins=0,locked_until=NULL WHERE id=?', (row['id'],))
                 stage = 'mfa' if row['totp_enabled'] else 'mfa_setup'
                 token = self._new_session(db, row['id'], stage, ip, agent)
         # Raised only after the failure count is committed.
@@ -653,7 +674,12 @@ class Accounts:
     def _finish_mfa(self, db, session_id, user, ip):
         db.execute('DELETE FROM user_sessions WHERE id=?', (session_id,))
         token = self._new_session(db, user['id'], 'full', ip, '')
-        db.execute('UPDATE users SET last_login_at=?,last_login_ip=? WHERE id=?', (now(), ip[:64], user['id']))
+        moment = now()
+        db.execute('UPDATE users SET last_login_at=?,last_login_ip=?,mfa_failed=0,mfa_locked_until=NULL WHERE id=?', (moment, ip[:64], user['id']))
+        db.execute('DELETE FROM user_login_ips WHERE user_id=? AND last_success<=?', (user['id'], later(-KNOWN_IP_SECONDS)))
+        db.execute('INSERT INTO user_login_ips(user_id,ip,last_success) VALUES(?,?,?) '
+                   'ON CONFLICT(user_id,ip) DO UPDATE SET last_success=excluded.last_success,failed=0,locked_until=NULL',
+                   (user['id'], ip[:64], moment))
         db.execute("DELETE FROM user_sessions WHERE user_id=? AND expires_at<=?", (user['id'], now()))
         self._audit(db, 'auth.signed_in', '', f'ip={ip}', who=user['email'])
         return token
@@ -666,7 +692,7 @@ class Accounts:
             if self.pool is None:
                 db.execute('BEGIN IMMEDIATE')
             user = db.execute('SELECT * FROM users WHERE id=?' + (' FOR UPDATE' if self.pool else ''), (user['id'],)).fetchone()
-            if user['locked_until'] and user['locked_until'] > now():
+            if user['mfa_locked_until'] and user['mfa_locked_until'] > now():
                 db.execute('DELETE FROM user_sessions WHERE id=?', (session['id'],))
                 return None
             normalized = normalise_code(code)
@@ -683,7 +709,6 @@ class Accounts:
                 self._audit(db, 'auth.recovery_code_used', '', '', who=user['email'])
             else:
                 return self._mfa_failed(db, session, user, ip)
-            db.execute('UPDATE users SET failed_logins=0 WHERE id=?', (user['id'],))
             return self._finish_mfa(db, session['id'], user, ip)
 
     def check_mfa(self, token, code, ip, clock=time.time):
@@ -693,11 +718,12 @@ class Accounts:
         return result
 
     def _mfa_failed(self, db, session, user, ip):
-        failures = user['failed_logins'] + 1
+        # Own counter and lock: signing in again with the password does not reset them.
+        failures = user['mfa_failed'] + 1
         locked = later(LOCK_SECONDS) if failures >= MAX_FAILED_LOGINS else None
-        db.execute('UPDATE users SET failed_logins=?,locked_until=? WHERE id=?', (0 if locked else failures, locked, user['id']))
+        db.execute('UPDATE users SET mfa_failed=?,mfa_locked_until=? WHERE id=?', (0 if locked else failures, locked, user['id']))
         if locked:
-            db.execute('DELETE FROM user_sessions WHERE id=?', (session['id'],))
+            db.execute("DELETE FROM user_sessions WHERE user_id=? AND stage='mfa'", (user['id'],))
         self._audit(db, 'auth.mfa_failed', '', f'ip={ip}' + (' locked' if locked else ''), who=user['email'])
         # Commit the failure count (raising would roll it back).
         return None

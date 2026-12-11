@@ -12,6 +12,8 @@ from .errors import Conflict, NotFound
 
 MAX_ROWS = 5000
 MAX_BYTES = 5 * 1024 * 1024
+MAX_ZIP_MEMBERS, MAX_ZIP_MEMBER, MAX_ZIP_TOTAL = 60, 20 * 1024 * 1024, 30 * 1024 * 1024  # inflated sizes
+MAX_SCANNED_ROWS, MAX_SCANNED_COLUMNS = 20000, 64
 HEADERS = ['Employee ID', 'Full name', 'Group', 'Main site', 'Site 2', 'Site 3', 'Site 4', 'Contractor', 'Active']
 HELP = {
     'Employee ID': 'Required. Letters, numbers, dots, underscores or hyphens, e.g. PMI-1698. An existing ID updates that employee.',
@@ -56,7 +58,8 @@ class Imports:
                     break
                 after = page['next']
         output = BytesIO()
-        with Workbook(output, {'in_memory': True}) as book:
+        # strings_to_*: False -> names/contractors starting with '=' or 'http' stay plain text (no formula injection).
+        with Workbook(output, {'in_memory': True, 'strings_to_formulas': False, 'strings_to_urls': False}) as book:
             book.set_properties({'title': 'Omnis employee import', 'company': 'Parason'})
             head = book.add_format({'bold': True, 'font_color': '#FFFFFF', 'bg_color': '#175B49', 'border': 1, 'border_color': '#0F3D31',
                                     'valign': 'vcenter', 'text_wrap': True})
@@ -127,6 +130,16 @@ class Imports:
             raise ValueError('Upload an .xlsx file of at most 5 MB')
         if data[:2] != b'PK':
             raise ValueError('That is not an Excel .xlsx file. Use the Omnis template and save as .xlsx.')
+        # Decompression-bomb guard: an .xlsx is a zip; bound what it may inflate to before openpyxl reads it.
+        import zipfile
+        try:
+            with zipfile.ZipFile(BytesIO(data)) as archive:
+                members = archive.infolist()
+        except zipfile.BadZipFile:
+            raise ValueError('The file could not be read as an Excel workbook. Save it as .xlsx and try again.') from None
+        if (len(members) > MAX_ZIP_MEMBERS or any(m.file_size > MAX_ZIP_MEMBER for m in members)
+                or sum(m.file_size for m in members) > MAX_ZIP_TOTAL):
+            raise ValueError('The workbook is too large or too complex. Use the Omnis template with only the employee rows.')
         from openpyxl import load_workbook
         try:
             book = load_workbook(BytesIO(data), read_only=True, data_only=True)
@@ -149,6 +162,9 @@ class Imports:
                 raise ValueError(f"Column(s) missing: {', '.join(missing)}. Download a fresh template from Omnis.")
             result = []
             for number, values in enumerate(rows, 2):
+                if number > MAX_SCANNED_ROWS:
+                    raise ValueError('The Employees sheet has too many rows. Delete the empty rows below the data and try again.')
+                values = values[:MAX_SCANNED_COLUMNS]
                 cells = {h: _text(values[i]) if i < len(values) else '' for h, i in index.items()}
                 if not any(cells.values()):
                     continue
