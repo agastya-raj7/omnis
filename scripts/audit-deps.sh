@@ -7,7 +7,8 @@
 # To update: raise the bounds in requirements.txt, run `bash scripts/check.sh --full`, back up,
 # then rebuild with `docker compose --profile matrix build --pull app matrix` and restart.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+# OMNIS_DIR is set by the root-owned copy in /usr/local/sbin (it cannot find the repo from its own path).
+cd "${OMNIS_DIR:-$(dirname "$0")/..}"
 freeze=$(docker compose exec -T app pip freeze 2>/dev/null)
 pipver=$(docker compose exec -T app pip --version | awk '{print $2}')
 echo "== Libraries with newer versions available"

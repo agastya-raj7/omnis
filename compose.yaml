@@ -15,7 +15,8 @@ x-logging: &logging
     max-file: "3"
 services:
   db:
-    image: postgres:17
+    # Pinned by digest (postgres:17 as pulled); update deliberately.
+    image: postgres:17@sha256:b8faeff7712663c2773a190181e1246e37e364b887611c04658c28b44e2408fe
     environment:
       POSTGRES_DB: attendance
       POSTGRES_USER: attendance
@@ -27,6 +28,10 @@ services:
       interval: 5s
       timeout: 3s
       retries: 12
+    mem_limit: 3g
+    pids_limit: 300
+    security_opt:
+      - no-new-privileges:true
     logging: *logging
     restart: unless-stopped
   app:
@@ -54,6 +59,9 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    # Caps: normal use is ~120 MB; a runaway request is killed and restarted instead of starving the host.
+    mem_limit: 1g
+    pids_limit: 200
     stop_grace_period: 30s
     logging: *logging
     restart: unless-stopped
@@ -62,16 +70,35 @@ services:
     build:
       context: .
       target: verification
+    # The test suite creates and DROPs schemas. It runs against its own throwaway PostgreSQL
+    # (verify-db, in memory) and receives NO production credentials (security review 2026-12-11).
     environment:
-      <<: *app-env
-      TEST_POSTGRES_URL: postgresql://attendance:${POSTGRES_PASSWORD}@db:5432/attendance
+      TEST_POSTGRES_URL: postgresql://verify:verify-only@verify-db:5432/verify
     depends_on:
-      db:
+      verify-db:
         condition: service_healthy
     security_opt:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    logging: *logging
+  verify-db:
+    profiles: [tools]
+    image: postgres:17@sha256:b8faeff7712663c2773a190181e1246e37e364b887611c04658c28b44e2408fe
+    environment:
+      POSTGRES_DB: verify
+      POSTGRES_USER: verify
+      POSTGRES_PASSWORD: verify-only   # throwaway test instance, data in memory, no published port
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U verify -d verify"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    mem_limit: 1g
+    security_opt:
+      - no-new-privileges:true
     logging: *logging
   matrix:
     profiles: [matrix]
@@ -99,6 +126,8 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    mem_limit: 1g
+    pids_limit: 200
     logging: *logging
     restart: unless-stopped
 networks:
