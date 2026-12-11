@@ -211,6 +211,15 @@ class AccountTests(unittest.TestCase):
         self.assertEqual(fresh.post('/api/auth/login', headers=H, json={'email': 'hr@parason.com', 'password': PASSWORD}).status_code, 200)
         self.assertEqual(fresh.post('/api/auth/mfa', headers=H, json={'code': ['1']}).status_code, 401)
 
+    def test_nul_bytes_and_deep_json_are_refused_cleanly(self):
+        """Black-box fuzzing 2026-12-11: these produced HTTP 500 on PostgreSQL."""
+        for path in ('/api/employees?search=%00', '/api/employees/%00', '/api/punches?employee_id=a%00b', '/api/audit?action=%00'):
+            self.assertEqual(self.client.get(path, headers=self.admin).status_code, 400, path)
+        J = {**self.admin, 'Content-Type': 'application/json'}
+        for body in (b'[' * 100000, b'{"name":"a\\u0000b"}', b'{"name":"a\x00b"}'):
+            self.assertEqual(self.client.post('/api/sites', headers=J, content=body).status_code, 400, body[:20])
+        self.assertEqual(self.client.post('/api/auth/login', headers={**H, 'Content-Type': 'application/json'}, content=b'[' * 100000).status_code, 400)
+
     def test_session_idle_timeout(self):
         _, browser, _ = self.person('view@parason.com', 'viewer')
         self.assertEqual(browser.get('/api/auth/me').status_code, 200)

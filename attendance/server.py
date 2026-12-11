@@ -158,6 +158,10 @@ def create_app(device_only=False):
     async def request_guard(request, call_next):
         # Cookie-authenticated writes must carry a custom header: browsers cannot add it cross-site
         # without a CORS preflight, which Omnis never grants (CSRF defence on top of SameSite=Strict).
+        # A NUL byte is never valid in an identifier, name or filter, and PostgreSQL rejects it in text.
+        raw_target = request.scope.get('raw_path', b'') + b'?' + request.scope.get('query_string', b'')
+        if b'%00' in raw_target or b'\x00' in raw_target:
+            return JSONResponse({'error': 'Invalid characters in the request'}, status_code=400)
         cookie_based = bool(request.cookies.get(session_cookie) or request.cookies.get(pending_cookie)
                             or request.url.path.startswith('/api/auth/'))
         if (request.url.path.startswith('/api/') and request.method not in ('GET', 'HEAD', 'OPTIONS') and cookie_based
@@ -189,8 +193,14 @@ def create_app(device_only=False):
         return JSONResponse({'error': 'Record already exists'}, status_code=409)
 
     if url.startswith('postgresql://'):
-        from psycopg.errors import UniqueViolation
+        from psycopg.errors import DataError, UniqueViolation
         app.add_exception_handler(UniqueViolation, sqlite_conflict)
+
+        async def bad_value(request, exc):
+            # Safety net: a value PostgreSQL cannot store (bad encoding, out of range) is the caller's
+            # error, not a server fault. No database text is returned.
+            return JSONResponse({'error': 'Invalid value in the request'}, status_code=400)
+        app.add_exception_handler(DataError, bad_value)
 
     async def payload(request: Request):
         if request.headers.get('content-type', '').split(';')[0] != 'application/json':
@@ -203,7 +213,12 @@ def create_app(device_only=False):
                 raise HTTPException(413, 'Maximum request size is 1 MiB')
             chunks.append(chunk)
         raw = b''.join(chunks).decode('utf-8')
-        data = json.loads(raw)
+        if '\x00' in raw or '\\u0000' in raw:
+            raise ValueError('Invalid characters in the request')
+        try:
+            data = json.loads(raw)
+        except RecursionError:  # e.g. 100,000 nested brackets
+            raise ValueError('Request is nested too deeply') from None
         if not isinstance(data, dict):
             raise ValueError('Request must be an object')
         return data, raw
