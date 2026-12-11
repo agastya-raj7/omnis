@@ -8,7 +8,7 @@
 #
 # Policy:
 #   - default deny incoming, allow outgoing
-#   - 80/tcp (ACME + redirect) and 443/tcp (portal + /matrix/push/) from anywhere
+#   - 80/tcp and 443/tcp closed (public traffic arrives through the Cloudflare Tunnel on loopback)
 #   - 22/tcp (SSH) and 8090/tcp (direct Matrix terminals) ONLY from OFFICE_NETWORKS
 #   - Published Docker ports bypass ufw (Docker DNATs them in PREROUTING and they
 #     traverse FORWARD, not INPUT), so 8090 is also restricted in the DOCKER-USER
@@ -138,8 +138,10 @@ command -v ufw >/dev/null || { echo "ufw is not installed (sudo apt install ufw)
 echo "== ufw policy =="
 run ufw default deny incoming
 run ufw default allow outgoing
-run ufw allow 80/tcp comment 'Omnis ACME + HTTPS redirect'
-run ufw allow 443/tcp comment 'Omnis portal + Matrix PUSH over HTTPS'
+# 80/443 are CLOSED since 2026-12-11: the only public entrance is the Cloudflare Tunnel, which
+# cloudflared reaches on 127.0.0.1:8081 (outbound connection, no inbound port needed).
+run ufw delete allow 80/tcp
+run ufw delete allow 443/tcp
 for net in $OFFICE_NETWORKS; do
   # SSH rule first so enabling ufw cannot cut the current office session.
   run ufw allow from "$net" to any port 22 proto tcp comment 'SSH from office LAN'
