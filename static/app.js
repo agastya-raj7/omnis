@@ -317,12 +317,13 @@ const PAGES = {
   '/settings/users': ['settings-users', 'Users & roles', 'Who can sign in to Omnis, their role and which sites they see.'],
   '/settings/sites': ['settings-sites', 'Sites', 'The master list of sites used for employees, terminals and access.'],
   '/settings/email': ['settings-email', 'Email', 'Outgoing email for invitations, password resets and security notices.'],
+  '/settings/hrms': ['settings-hrms', 'HRMS feed', 'The read-only punch feed PeoplePro pulls from Omnis.'],
   '/settings/audit': ['settings-audit', 'Audit log', 'Who did what, newest first.'],
   '/profile': ['profile', 'My profile', 'Your account, password and two-step sign-in.'],
 };
 const PAGE_PERMS = {overview: 'dashboard.view', employees: 'employees.view', 'employee-editor': 'employees.view', terminals: 'terminals.view',
   enrolment: 'enrolment.run', punches: 'punches.view', reports: 'reports.view', 'offline-registrations': 'offline.import',
-  'settings-users': 'users.manage', 'settings-sites': 'sites.manage', 'settings-email': 'settings.manage', 'settings-audit': 'audit.view'};
+  'settings-users': 'users.manage', 'settings-sites': 'sites.manage', 'settings-email': 'settings.manage', 'settings-hrms': 'settings.manage', 'settings-audit': 'audit.view'};
 const pageAllowed = page => !PAGE_PERMS[page] || can(PAGE_PERMS[page]);
 function homePath() {
   const first = Object.entries(PAGES).find(([, [page]]) => pageAllowed(page));
@@ -353,7 +354,7 @@ document.addEventListener('click', event => {
 window.addEventListener('popstate', () => void route());
 
 const LOADERS = {
-  'settings-users': () => loadUsers(), 'settings-sites': () => loadSites(), 'settings-email': loadEmailSettings,
+  'settings-users': () => loadUsers(), 'settings-sites': () => loadSites(), 'settings-email': loadEmailSettings, 'settings-hrms': loadHrmsFeed,
   'settings-audit': first => loadAudit(first), profile: loadProfile, 'no-access': async () => {},
   overview: loadOverview, employees: () => loadEmployees(), 'employee-editor': loadEditor, terminals: loadTerminals,
   enrolment: loadEnrolment, punches: first => loadPunches(first), reports: loadReportsPage, 'offline-registrations': first => loadOffline(first),
@@ -1814,6 +1815,58 @@ async function loadSites() {
 $('site-form').addEventListener('submit', async event => {
   event.preventDefault();
   try { await send('/api/sites', {name: $('site-name').value.trim()}); $('site-name').value = ''; toast('Site added.'); await loadSites(); } catch (error) { fail(error); }
+});
+
+// ================================================================ ADMINISTRATION: HRMS FEED
+let hrmsFeed = null;
+async function loadHrmsFeed() {
+  const generation = navigation;
+  const feed = await get('/api/hrms-feed');
+  if (generation !== navigation) return;
+  hrmsFeed = feed;
+  $('hrms-status').textContent = !feed.configured ? 'Not set up yet. PeoplePro cannot read punches until a login is created.'
+    : feed.enabled ? 'On: PeoplePro can read punches.' : 'Paused: PeoplePro is refused until the feed is resumed.';
+  const facts = $('hrms-facts'); facts.replaceChildren();
+  if (feed.configured) {
+    facts.append(h('dt', {}, 'Username'), h('dd', {class: 'mono'}, feed.username),
+      h('dt', {}, 'Password last replaced'), h('dd', {title: stampSec(feed.rotated_at)}, relTime(feed.rotated_at)),
+      h('dt', {}, 'Last read'), h('dd', feed.last_used_at ? {title: stampSec(feed.last_used_at)} : {},
+        feed.last_used_at ? `${relTime(feed.last_used_at)} from ${feed.last_used_ip}` : 'Never'));
+    if (document.activeElement !== $('hrms-networks')) $('hrms-networks').value = feed.allowed_networks;
+  }
+  $('hrms-issue-label').textContent = feed.configured ? 'Replace password' : 'Create feed login';
+  for (const id of ['hrms-save-networks', 'hrms-toggle', 'hrms-remove']) $(id).hidden = !feed.configured;
+  $('hrms-toggle').textContent = feed.enabled ? 'Pause feed' : 'Resume feed';
+  const n = feed.waiting_for_employee;
+  $('hrms-waiting').textContent = n ? `${n} punch${n === 1 ? '' : 'es'} from terminal users with no employee in Omnis ${n === 1 ? 'is' : 'are'} not sent yet. Assign those terminal users to employees and the punches follow.`
+    : 'Every terminal punch has an employee; nothing is held back.';
+}
+$('hrms-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  if (hrmsFeed?.configured && !window.confirm('Replace the feed password? PeoplePro stops reading until the new password is entered there.')) return;
+  $('hrms-issue').disabled = true;
+  try {
+    const issued = await send('/api/hrms-feed/password', {allowed_networks: $('hrms-networks').value.trim()});
+    $('hrms-password').value = issued.password; $('hrms-secret').hidden = false;
+    toast('Feed login ready. Copy the password now.'); await loadHrmsFeed();
+  } catch (error) { fail(error); } finally { $('hrms-issue').disabled = false; }
+});
+$('hrms-copy').addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText($('hrms-password').value); toast('Password copied.'); }
+  catch { $('hrms-password').select(); toast('Select and copy the password by hand.', 'error'); }
+});
+$('hrms-save-networks').addEventListener('click', async () => {
+  try { await send('/api/hrms-feed', {allowed_networks: $('hrms-networks').value.trim()}, 'PUT'); toast('Allowed addresses saved.'); await loadHrmsFeed(); }
+  catch (error) { fail(error); }
+});
+$('hrms-toggle').addEventListener('click', async () => {
+  try { await send('/api/hrms-feed', {enabled: !hrmsFeed.enabled}, 'PUT'); toast(hrmsFeed.enabled ? 'Feed paused.' : 'Feed resumed.'); await loadHrmsFeed(); }
+  catch (error) { fail(error); }
+});
+$('hrms-remove').addEventListener('click', async () => {
+  if (!window.confirm('Remove the feed login? PeoplePro will no longer be able to read punches from Omnis.')) return;
+  try { await send('/api/hrms-feed', undefined, 'DELETE'); $('hrms-secret').hidden = true; $('hrms-password').value = ''; toast('Feed login removed.'); await loadHrmsFeed(); }
+  catch (error) { fail(error); }
 });
 
 // ================================================================ ADMINISTRATION: EMAIL

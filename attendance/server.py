@@ -105,6 +105,7 @@ def create_app(device_only=False):
     token_api = os.environ.get('OMNIS_TOKEN_API', '') == '1'
     session_cookie, pending_cookie = 'omnis_session', 'omnis_pending'
     login_throttle = AuthThrottle(max_failures=10, ip_max_failures=30, window=600, cooldown=900, max_entries=4096)
+    app.state.holder = holder  # tests reach the store through this
     app.state.login_throttle = login_throttle
 
     def client_ip(request):
@@ -201,6 +202,16 @@ def create_app(device_only=False):
             # error, not a server fault. No database text is returned.
             return JSONResponse({'error': 'Invalid value in the request'}, status_code=400)
         app.add_exception_handler(DataError, bad_value)
+
+        from psycopg import OperationalError
+        from psycopg_pool import PoolTimeout
+
+        async def database_down(request, exc):
+            # The database cannot be reached: say so plainly (the HRMS feed must never see a 200 on failure).
+            logging.getLogger('uvicorn.error').error('Database unavailable: %s', type(exc).__name__)
+            return JSONResponse({'error': 'Database unavailable'}, status_code=503, headers={'Retry-After': '30'})
+        app.add_exception_handler(OperationalError, database_down)
+        app.add_exception_handler(PoolTimeout, database_down)
 
     async def payload(request: Request):
         if request.headers.get('content-type', '').split(';')[0] != 'application/json':
@@ -494,6 +505,71 @@ def create_app(device_only=False):
         db.record_email_test(to)
         return {'sent': True, 'to': to}
 
+    # ---------------------------------------------------------------- HRMS punch feed (docs/HRMS_FEED.md)
+    @app.get('/api/hrms-feed', dependencies=[Depends(need('settings.manage'))])
+    def hrms_feed_status(db=Depends(store)):
+        return db.feed_account()
+
+    @app.post('/api/hrms-feed/password', dependencies=[Depends(need('settings.manage'))])
+    def hrms_feed_issue(body=Depends(payload), db=Depends(store)):
+        # Creates the login or replaces its password. The password is in this response only.
+        return db.feed_account_issue(body[0])
+
+    @app.put('/api/hrms-feed', dependencies=[Depends(need('settings.manage'))])
+    def hrms_feed_update(body=Depends(payload), db=Depends(store)):
+        return db.feed_account_update(body[0])
+
+    @app.delete('/api/hrms-feed', dependencies=[Depends(need('settings.manage'))])
+    def hrms_feed_delete(db=Depends(store)):
+        return db.feed_account_delete()
+
+    feed_throttle = AuthThrottle(max_failures=10, ip_max_failures=20, window=600, cooldown=900, max_entries=1024)
+    app.state.feed_throttle = feed_throttle
+
+    def feed_login(request: Request, db=Depends(store)):
+        """Basic auth with the one feed login, from an allowed address. Never a portal session or the admin token."""
+        import base64, binascii
+        source = client_ip(request)
+        challenge = HTTPException(401, 'Feed login required', headers={'WWW-Authenticate': 'Basic realm="Omnis HRMS feed"'})
+        header = request.headers.get('authorization', '')
+        if not header:
+            raise challenge
+        wait = feed_throttle.retry_after(feed_throttle.keys(source))
+        if wait:
+            raise HTTPException(429, 'Too many failed attempts; try again later', headers={'Retry-After': str(wait)})
+        try:
+            if not header.startswith('Basic ') or len(header) > 512:
+                raise ValueError('scheme')
+            username, password = base64.b64decode(header[6:], validate=True).decode().split(':', 1)
+        except (ValueError, UnicodeError, binascii.Error):
+            username = password = ''
+        if not username or not db.feed_authenticate(username, password, source):
+            feed_throttle.failure(feed_throttle.keys(source))
+            logging.getLogger('uvicorn.error').info('HRMS feed login rejected source=%s', source)
+            raise challenge
+        return source
+
+    @app.get('/hrms/ping')
+    def hrms_ping(source=Depends(feed_login)):
+        return {'ok': True}
+
+    @app.get('/hrms/punches')
+    def hrms_punches(request: Request, source=Depends(feed_login), db=Depends(store)):
+        allowed = {'from', 'to', 'limit', 'after_index'}
+        query = request.query_params
+        if set(query.keys()) - allowed or len(query.multi_items()) != len(set(query.keys())):
+            raise ValueError('Unknown or repeated parameter; use from, to, limit, after_index')
+        def number(name):
+            value = query.get(name)
+            if value is None:
+                return None
+            if not value.isascii() or not value.isdigit() or len(value) > 12:
+                raise ValueError(f'{name} must be a whole number')
+            return int(value)
+        if 'from' not in query or 'to' not in query:
+            raise ValueError('from and to are required (dates like 2026-12-14)')
+        return db.feed_punches(query['from'], query['to'], number('limit'), number('after_index'), source)
+
     @app.get('/api/matrix/push-servers', dependencies=[Depends(need('terminals.manage'))])
     def push_servers():
         # Kept out of the public app.js: only signed-in terminal managers see internal addresses.
@@ -730,7 +806,7 @@ def create_app(device_only=False):
 
     for page_path in ('/employees', '/employees/new', '/employees/{employee_id}/edit',
                       '/terminals', '/enrolment', '/punches', '/offline-registrations', '/reports',
-                      '/settings', '/settings/users', '/settings/sites', '/settings/email', '/settings/audit',
+                      '/settings', '/settings/users', '/settings/sites', '/settings/email', '/settings/hrms', '/settings/audit',
                       '/profile', '/setup', '/reset', '/forgot'):
         app.add_api_route(page_path, index, methods=['GET'], include_in_schema=False)
 

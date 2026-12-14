@@ -32,9 +32,10 @@ from .offline import OfflineStorage
 from .reports import Reports
 from .accounts import Accounts
 from .imports import Imports
+from .hrmsfeed import HrmsFeed
 
 
-class Store(Management, MatrixStorage, FaceLibrary, OfflineStorage, Reports, Accounts, Imports):
+class Store(Management, MatrixStorage, FaceLibrary, OfflineStorage, Reports, Accounts, Imports, HrmsFeed):
     def __init__(self, path):
         self.path = str(path)
         self.pool = None

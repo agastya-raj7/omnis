@@ -102,6 +102,7 @@
       <a href="/settings/users" data-nav data-match="/settings/users" data-perm="users.manage"><span data-icon="shield"></span>Users &amp; roles</a>
       <a href="/settings/sites" data-nav data-match="/settings/sites" data-perm="sites.manage"><span data-icon="map-pin"></span>Sites</a>
       <a href="/settings/email" data-nav data-match="/settings/email" data-perm="settings.manage"><span data-icon="mail"></span>Email</a>
+      <a href="/settings/hrms" data-nav data-match="/settings/hrms" data-perm="settings.manage"><span data-icon="key"></span>HRMS feed</a>
       <a href="/settings/audit" data-nav data-match="/settings/audit" data-perm="audit.view"><span data-icon="list"></span>Audit log</a>
     </nav>
     <button type="button" class="search-trigger" id="open-palette"><span data-icon="search"></span><span>Search</span><kbd id="palette-key">Ctrl K</kbd></button>
@@ -428,6 +429,32 @@
             <button class="btn" id="email-test-send"><span data-icon="mail"></span>Send test</button>
           </form>
           <p class="hint">Used for new-user invitations, password-reset links and security notices. While Amazon SES is in “sandbox” mode it can only send to verified addresses.</p>
+        </section>
+      </section>
+
+      <!-- SETTINGS: HRMS FEED -->
+      <section data-page="settings-hrms" hidden>
+        <section class="card narrow-card">
+          <div class="card-head"><div><h2>Punch feed for PeoplePro</h2><p class="muted" id="hrms-status" role="status"></p></div></div>
+          <p class="hint">PeoplePro reads punches from Omnis with this login. It can read the punch feed and nothing else, and only from the addresses listed here.</p>
+          <dl class="details" id="hrms-facts"></dl>
+          <form id="hrms-form" class="form-grid">
+            <div class="field span-2"><label for="hrms-networks">PeoplePro server address(es)</label><input id="hrms-networks" required maxlength="200" autocomplete="off" spellcheck="false" placeholder="192.168.0.215"><small>Only these addresses may read the feed. Separate several with commas.</small></div>
+            <div class="form-actions span-2">
+              <button class="btn primary" id="hrms-issue" type="submit"><span data-icon="key"></span><span id="hrms-issue-label">Create feed login</span></button>
+              <button class="btn" id="hrms-save-networks" type="button" hidden>Save addresses only</button>
+              <button class="btn" id="hrms-toggle" type="button" hidden>Pause feed</button>
+              <button class="btn danger" id="hrms-remove" type="button" hidden>Remove login</button>
+            </div>
+          </form>
+          <div class="banner info" id="hrms-secret" hidden>
+            <strong>Copy this password now. It is shown only once.</strong>
+            <div class="form-row"><div class="field grow"><label for="hrms-password">Username <span class="mono">peoplepro</span> · password</label><input id="hrms-password" class="mono" readonly></div>
+              <button class="btn" id="hrms-copy" type="button">Copy</button></div>
+            <p class="hint">Enter it in PeoplePro’s punch feed settings. If it is lost, create a new one here; the old one stops working at once.</p>
+          </div>
+          <p class="hint" id="hrms-waiting"></p>
+          <p class="hint">A punch is sent with the employee it was first matched to. If you later move a terminal user to a different employee, punches already sent keep the first employee; correct those in PeoplePro.</p>
         </section>
       </section>
 

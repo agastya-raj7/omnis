@@ -458,6 +458,102 @@ class ApiTests(unittest.TestCase):
         with TestClient(create_device_app(),client=('192.168.9.81',12345)) as other:
             self.assertEqual(other.get('/matrix/push/login',params=identity,headers=auth).status_code,401)
 
+    def test_hrms_punch_feed(self):
+        """docs/HRMS_FEED.md: read-only JSON feed, freeze-on-match, window by IST punch date."""
+        import base64
+        from fastapi.testclient import TestClient
+        from attendance.server import create_device_app
+        token = self.matrix()
+        for emp in ('PMI-0001', 'PMI-0002', 'PMI-0003'):
+            self.client.post('/api/employees', headers=self.auth, json={'id': emp, 'name': 'Person ' + emp, 'site': 'Test'})
+        self.client.post('/api/matrix/devices/matrix-1/assignments', headers=self.auth,
+                         json={'employee_id': 'PMI-0001', 'terminal_user_id': 'T001', 'reference_id': 123})
+        dev_auth = {'Authorization': 'Basic ' + base64.b64encode(f'matrix-1:{token}'.encode()).decode()}
+        identity = {'device-type': '8', 'serial-no': 'AABBCCDDEEFF'}
+        def punch(device, seq, day, hh, mm, ss, reference, user=''):
+            event = {**identity, 'seq-no': str(seq), 'evt_id': '101', 'date-yyyy': '2026', 'date-mm': '12', 'date-dd': str(day),
+                     'time-hh': str(hh), 'time-mm': str(mm), 'time-ss': str(ss), 'field-1': str(reference), 'field-3': '1'}
+            if user:
+                event['field-5'] = user
+            self.assertIn('<status>1</status>', device.get('/matrix/push/setevent', params=event, headers=dev_auth).text)
+        app = self.client.app
+        hrms = TestClient(app, client=('192.168.0.215', 40000))
+        other = TestClient(app, client=('192.168.0.99', 40000))
+        def basic(password, user='peoplepro'):
+            return {'Authorization': 'Basic ' + base64.b64encode(f'{user}:{password}'.encode()).decode()}
+        with TestClient(create_device_app(), client=('192.168.5.80', 12345)) as device:
+            device.get('/matrix/push/login', params=identity, headers=dev_auth)
+            punch(device, 1, 10, 23, 59, 59, 123, 'T001')   # last second of 10 Dec IST
+            punch(device, 2, 11, 0, 0, 0, 123, 'T001')      # first second of 11 Dec IST
+            punch(device, 3, 11, 9, 0, 0, 555)              # terminal user nobody is assigned to
+            # No feed login yet: nothing is served, and portal credentials do not open the feed.
+            self.assertEqual(hrms.get('/hrms/ping').status_code, 401)
+            self.assertEqual(hrms.get('/hrms/punches?from=2026-12-10&to=2026-12-11', headers=self.auth).status_code, 401)
+            self.assertEqual(self.client.post('/api/hrms-feed/password', headers=self.auth, json={'allowed_networks': '0.0.0.0/0'}).status_code, 400)
+            self.assertEqual(self.client.post('/api/hrms-feed/password', headers=self.auth, json={}).status_code, 400)
+            issued = self.client.post('/api/hrms-feed/password', headers=self.auth, json={'allowed_networks': '192.168.0.215'}).json()
+            self.assertEqual((issued['username'], len(issued['password']) >= 40), ('peoplepro', True))
+            ok = basic(issued['password'])
+            status = self.client.get('/api/hrms-feed', headers=self.auth).json()
+            self.assertEqual((status['configured'], status['enabled'], status['waiting_for_employee']), (True, True, 3))
+            self.assertNotIn(issued['password'], self.client.get('/api/hrms-feed', headers=self.auth).text)
+            self.assertNotIn('token_hash', status)
+            self.assertEqual(hrms.get('/hrms/ping', headers=ok).json(), {'ok': True})
+            self.assertEqual(other.get('/hrms/ping', headers=ok).status_code, 401)            # right password, wrong address
+            self.assertEqual(hrms.get('/hrms/ping', headers=basic('wrong')).status_code, 401)
+            self.assertEqual(hrms.get('/hrms/ping', headers=basic(issued['password'], 'admin')).status_code, 401)
+            self.assertEqual(hrms.get('/api/employees', headers=ok).status_code, 401)        # the feed login opens nothing else
+            self.assertEqual(hrms.get('/api/auth/me', headers=ok).status_code, 401)
+            # Window is inclusive IST dates on punch time.
+            day10 = hrms.get('/hrms/punches?from=2026-12-10&to=2026-12-10', headers=ok).json()
+            self.assertEqual([(p['emp_id'], p['punch_time'], p['terminal_id'], p['terminal_name']) for p in day10['punches']],
+                             [('PMI-0001', '2026-12-10T23:59:59+05:30', 'matrix-1', 'Pilot')])
+            self.assertEqual((day10['next_index'], day10['withheld']), (None, 0))
+            self.assertTrue(day10['generated_at'].endswith('+05:30') and day10['punches'][0]['received_at'].endswith('+05:30'))
+            day11 = hrms.get('/hrms/punches?from=2026-12-11&to=2026-12-11', headers=ok).json()
+            self.assertEqual(([p['punch_time'] for p in day11['punches']], day11['withheld']), (['2026-12-11T00:00:00+05:30'], 1))
+            # Paging inside one reply set.
+            page = hrms.get('/hrms/punches?from=2026-12-10&to=2026-12-11&limit=1', headers=ok).json()
+            self.assertEqual((len(page['punches']), page['next_index']), (1, page['punches'][0]['index']))
+            rest = hrms.get(f"/hrms/punches?from=2026-12-10&to=2026-12-11&limit=1&after_index={page['next_index']}", headers=ok).json()
+            self.assertEqual((len(rest['punches']), rest['next_index']), (1, None))
+            # The withheld punch appears, under its own punch time, once its terminal user gets an employee.
+            self.client.post('/api/matrix/devices/matrix-1/assignments', headers=self.auth,
+                             json={'employee_id': 'PMI-0002', 'terminal_user_id': 'T002', 'reference_id': 555})
+            both = hrms.get('/hrms/punches?from=2026-12-11&to=2026-12-11', headers=ok).json()
+            self.assertEqual(([(p['emp_id'], p['punch_time']) for p in both['punches']], both['withheld']),
+                             ([('PMI-0001', '2026-12-11T00:00:00+05:30'), ('PMI-0002', '2026-12-11T09:00:00+05:30')], 0))
+            # Freeze-on-match: re-pointing a terminal user later never changes a punch that already has its employee.
+            store = app.state.holder['store']
+            with store.connect() as db:
+                db.execute("UPDATE employee_devices SET employee_id='PMI-0003' WHERE device_id='matrix-1' AND terminal_user_id='T001'")
+            punch(device, 4, 11, 18, 0, 0, 123, 'T001')
+            after = hrms.get('/hrms/punches?from=2026-12-10&to=2026-12-11', headers=ok).json()
+            self.assertEqual([(p['emp_id'], p['punch_time'][11:19]) for p in after['punches']],
+                             [('PMI-0001', '23:59:59'), ('PMI-0001', '00:00:00'), ('PMI-0002', '09:00:00'), ('PMI-0003', '18:00:00')])
+        # Bad requests are 400 with a reason, never a 200.
+        for bad in ('', '?from=2026-12-10', '?from=10-12-2026&to=2026-12-11', '?from=2026-12-11&to=2026-12-10', '?from=2025-01-01&to=2026-12-11',
+                    '?from=2026-12-10&to=2026-12-11&limit=0', '?from=2026-12-10&to=2026-12-11&limit=abc', '?from=2026-12-10&to=2026-12-11&x=1',
+                    '?from=2026-02-30&to=2026-12-11', '?from=2026-12-10&to=2026-12-11&to=2026-12-12'):
+            response = hrms.get('/hrms/punches' + bad, headers=ok)
+            self.assertEqual((response.status_code, 'error' in response.json()), (400, True), bad)
+        # Every read is audited; replacing the password kills the old one; disabling and removing close the feed.
+        audit = [r for r in self.client.get('/api/audit', headers=self.auth).json() if r['action'] == 'hrms_feed.read']
+        self.assertTrue(audit and audit[0]['actor'] == 'hrms-feed' and 'source=192.168.0.215' in audit[0]['detail'])
+        new = self.client.post('/api/hrms-feed/password', headers=self.auth, json={'allowed_networks': '192.168.0.215, 192.168.0.136'}).json()
+        self.assertEqual(hrms.get('/hrms/ping', headers=ok).status_code, 401)
+        ok = basic(new['password'])
+        self.assertEqual(hrms.get('/hrms/ping', headers=ok).status_code, 200)
+        self.assertEqual(self.client.put('/api/hrms-feed', headers=self.auth, json={'enabled': False}).json()['enabled'], False)
+        self.assertEqual(hrms.get('/hrms/ping', headers=ok).status_code, 401)
+        self.client.put('/api/hrms-feed', headers=self.auth, json={'enabled': True})
+        self.assertEqual(hrms.get('/hrms/ping', headers=ok).status_code, 200)
+        # Guessing locks the guessing address out.
+        codes = [other.get('/hrms/ping', headers=basic(f'guess-{i}')).status_code for i in range(22)]
+        self.assertEqual((codes[0], codes[-1]), (401, 429))
+        self.assertEqual(self.client.delete('/api/hrms-feed', headers=self.auth).json(), {'configured': False})
+        self.assertEqual(hrms.get('/hrms/ping', headers=ok).status_code, 401)
+
     def test_offline_internet_reconnect_and_review_import(self):
         import base64
         from fastapi.testclient import TestClient
