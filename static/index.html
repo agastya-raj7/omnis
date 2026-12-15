@@ -28,12 +28,16 @@
     </form>
     <!-- 2. Authenticator code -->
     <form id="mfa-form" class="auth-step" novalidate hidden>
-      <p class="auth-lead">Open your authenticator app and enter the 6-digit code for <strong>Omnis</strong>.</p>
+      <p class="auth-lead" id="mfa-lead">Open your authenticator app and enter the 6-digit code for <strong>Omnis</strong>.</p>
       <label for="mfa-code">Authentication code</label>
       <input id="mfa-code" required autocomplete="one-time-code" inputmode="numeric" maxlength="14" placeholder="123 456" aria-describedby="mfa-help mfa-error">
       <small id="mfa-help" class="hint">Lost your phone? Type one of your recovery codes instead (e.g. ABCDE-FGHJK).</small>
       <p id="mfa-error" class="field-error" role="alert" hidden></p>
       <button id="mfa-submit" class="btn primary block">Sign in</button>
+      <div id="mfa-email-box" hidden>
+        <button type="button" id="mfa-email-send" class="btn block"><span data-icon="mail"></span><span id="mfa-email-label">Email me a code</span></button>
+        <p id="mfa-email-status" class="hint" role="status"></p>
+      </div>
       <p class="hint"><button type="button" class="link-btn" data-auth-restart>Use a different account</button></p>
     </form>
     <!-- 3. First sign-in: add the authenticator -->
@@ -428,7 +432,16 @@
             <div class="field grow"><label for="email-test-to">Send to</label><input id="email-test-to" type="email" required></div>
             <button class="btn" id="email-test-send"><span data-icon="mail"></span>Send test</button>
           </form>
-          <p class="hint">Used for new-user invitations, password-reset links and security notices. While Amazon SES is in “sandbox” mode it can only send to verified addresses.</p>
+          <p class="hint">Used for new-user invitations, password-reset links, sign-in codes and security notices. While Amazon SES is in “sandbox” mode it can only send to verified addresses.</p>
+        </section>
+        <section class="card narrow-card">
+          <div class="card-head"><div><h2>Sign-in codes by email</h2><p class="muted" id="signin-status" role="status"></p></div></div>
+          <p>Everyone signs in with a password and then a 6-digit code. The code normally comes from an authenticator app. For the roles ticked here, an Owner may instead let a user receive the code by email. Owners and Terminal Managers always use the authenticator app.</p>
+          <form id="signin-form">
+            <fieldset class="field"><legend>Roles that may use emailed codes</legend><div id="signin-roles" class="check-grid"></div></fieldset>
+            <div class="form-actions"><button class="btn primary" id="signin-save">Save</button></div>
+          </form>
+          <p class="hint">Ticking a role changes nothing by itself: choose the method for each person under Settings → Users. Unticking a role sends its users back to the authenticator app at their next sign-in. An emailed code is only as safe as the person’s mailbox.</p>
         </section>
       </section>
 
@@ -587,6 +600,7 @@
     </fieldset>
     <div class="field" id="user-contractor-field"><label for="user-contractor">Limit to one contractor <span class="optional">optional</span></label><select id="user-contractor"><option value="">All contractors</option></select><small>For a contractor supervisor: they see only their own workers.</small></div>
     <label class="check" id="user-export-field"><input type="checkbox" id="user-export"> Can download CSV and payroll Excel files</label>
+    <div class="field" id="user-mfa-field"><label for="user-mfa">Sign-in code comes from</label><select id="user-mfa"><option value="app">Authenticator app</option><option value="email">Email</option><option value="both">Either: the person chooses at sign-in</option></select><small>After the password, the person types a 6-digit code. Email is easier; the app is safer.</small></div>
     <label class="check span-2" id="user-active-field"><input type="checkbox" id="user-active" checked> Account active <small>Turning this off signs the person out immediately and blocks sign-in.</small></label>
     <div id="user-admin-actions" class="btn-row span-2"></div>
     <p id="user-error" class="banner error span-2" role="alert" hidden></p>

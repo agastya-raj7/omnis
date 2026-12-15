@@ -460,10 +460,46 @@ $('login-form').addEventListener('submit', async event => {
   try {
     const result = await authPost('/api/auth/login', {email, password}, $('login-submit'));
     $('login-password').value = '';
-    if (result.stage === 'mfa') { $('mfa-code').value = ''; authError('mfa-error', ''); showStep('mfa-form', 'Two-step sign-in'); }
+    if (result.stage === 'mfa') await startMfa(result.methods || ['app']);
     else await startMfaSetup();
   } catch (error) { authError('login-error', error.message); }
 });
+let emailCodeTimer = 0;
+async function startMfa(methods) {
+  const app = methods.includes('app'), email = methods.includes('email');
+  $('mfa-code').value = ''; authError('mfa-error', ''); $('mfa-email-status').textContent = '';
+  clearInterval(emailCodeTimer); $('mfa-email-send').disabled = false;
+  $('mfa-email-box').hidden = !email;
+  $('mfa-help').hidden = !app;
+  $('mfa-email-label').textContent = app ? 'Email me a code instead' : 'Email me a new code';
+  $('mfa-lead').textContent = app && email ? 'Enter the 6-digit code from your authenticator app, or have a code emailed to you.'
+    : email ? 'Omnis is emailing a 6-digit code to your address. Type it here to finish signing in.'
+    : 'Open your authenticator app and enter the 6-digit code for Omnis.';
+  showStep('mfa-form', 'Two-step sign-in');
+  if (email && !app) await sendEmailCode();
+}
+async function sendEmailCode() {
+  const button = $('mfa-email-send'), status = $('mfa-email-status');
+  button.disabled = true; status.textContent = 'Sending…';
+  let wait = 60;
+  try {
+    const result = await send('/api/auth/mfa/email');
+    status.textContent = `Code sent. It works for ${result.minutes} minutes. Check your inbox and the spam folder.`;
+    $('mfa-code').focus();
+  } catch (error) {
+    status.textContent = error.message;
+    if (/expired/i.test(error.message)) { button.disabled = false; return; }
+    wait = /just sent/i.test(error.message) ? 30 : 10;
+  }
+  const label = $('mfa-email-label'), text = label.textContent;
+  clearInterval(emailCodeTimer);
+  const tick = () => {
+    if (wait <= 0) { clearInterval(emailCodeTimer); label.textContent = text; button.disabled = false; return; }
+    label.textContent = `Send again in ${wait--} s`;
+  };
+  tick(); emailCodeTimer = setInterval(tick, 1000);
+}
+$('mfa-email-send').addEventListener('click', () => void sendEmailCode());
 async function startMfaSetup() {
   authError('mfa-setup-error', ''); $('mfa-setup-code').value = '';
   const info = await get('/api/auth/mfa/setup');
@@ -1687,11 +1723,12 @@ async function loadUsers() {
   const body = $('users-rows'); body.replaceChildren();
   for (const u of data.items) {
     const status = !u.active ? pill('Deactivated') : u.locked_until && Date.parse(u.locked_until) > Date.now() ? pill('Locked', 'bad')
-      : !u.password_set ? pill(u.setup_pending ? 'Invited' : 'Invite expired', 'warn') : !u.mfa_enabled ? pill('Authenticator not set up', 'warn') : pill('Active', 'ok');
+      : !u.password_set ? pill(u.setup_pending ? 'Invited' : 'Invite expired', 'warn') : !u.mfa_ready ? pill('Authenticator not set up', 'warn') : pill('Active', 'ok');
+    const codeBy = u.mfa_method_effective === 'email' ? 'Code by email' : u.mfa_method_effective === 'both' ? 'Code by app or email' : '';
     const sites = u.all_sites ? h('span', {class: 'muted'}, 'All sites') : u.sites.join(', ');
     body.append(h('tr', {},
       h('td', {}, h('strong', {}, u.name, me && u.id === me.id ? h('span', {class: 'muted'}, ' (you)') : null), h('span', {class: 'sub'}, u.email)),
-      h('td', {}, u.role_label, u.contractor_name ? h('span', {class: 'sub'}, `Contractor: ${u.contractor_name}`) : null, u.can_export && u.role !== 'owner' ? h('span', {class: 'sub'}, 'Can export') : null),
+      h('td', {}, u.role_label, u.contractor_name ? h('span', {class: 'sub'}, `Contractor: ${u.contractor_name}`) : null, u.can_export && u.role !== 'owner' ? h('span', {class: 'sub'}, 'Can export') : null, codeBy ? h('span', {class: 'sub'}, codeBy) : null),
       h('td', {}, sites), h('td', {}, status),
       h('td', {}, u.last_login_at ? timeCell(u.last_login_at) : h('span', {class: 'muted'}, 'Never'), u.last_login_ip ? h('span', {class: 'sub'}, u.last_login_ip) : null),
       h('td', {class: 'num'}, h('button', {type: 'button', class: 'btn small', onclick: () => openUserDialog(u)}, icon('pencil'), 'Manage'))));
@@ -1712,6 +1749,7 @@ function syncUserForm() {
   $('user-sites-field').hidden = owner;
   $('user-contractor-field').hidden = role !== 'viewer';
   $('user-export-field').hidden = !['hr_admin', 'viewer'].includes(role);
+  $('user-mfa-field').hidden = !(usersData?.email_code_roles || []).includes(role);
   const all = $('user-all-sites').checked;
   for (const box of $('user-sites').querySelectorAll('input')) box.disabled = all;
 }
@@ -1737,6 +1775,7 @@ async function openUserDialog(user = null) {
   if (user?.contractor_name && !list.includes(user.contractor_name)) $('user-contractor').append(h('option', {value: user.contractor_name}, user.contractor_name));
   $('user-contractor').value = user?.contractor_name || '';
   $('user-export').checked = user ? user.can_export : false;
+  $('user-mfa').value = user?.mfa_method || 'app';
   $('user-active').checked = user ? user.active : true; $('user-active-field').hidden = !user;
   const actions = $('user-admin-actions'); actions.replaceChildren();
   if (user) {
@@ -1772,7 +1811,8 @@ $('user-form').addEventListener('submit', async event => {
   if (!role) { $('user-error').textContent = 'Choose a role.'; $('user-error').hidden = false; return; }
   const data = {name: $('user-name').value.trim(), role, all_sites: $('user-all-sites').checked,
     sites: [...$('user-sites').querySelectorAll('input:checked')].map(box => box.value),
-    contractor_name: $('user-contractor').value, can_export: $('user-export').checked};
+    contractor_name: $('user-contractor').value, can_export: $('user-export').checked,
+    mfa_method: $('user-mfa-field').hidden ? 'app' : $('user-mfa').value};
   if (role !== 'owner' && !data.all_sites && !data.sites.length) { $('user-error').textContent = 'Tick at least one site, or “All sites”.'; $('user-error').hidden = false; return; }
   $('user-save').disabled = true;
   try {
@@ -1879,7 +1919,20 @@ async function loadEmailSettings() {
   $('smtp-from').value = settings.smtp_from_email; $('smtp-from-name').value = settings.smtp_from_name; $('public-url').value = settings.public_url;
   $('email-status').textContent = settings.configured ? 'Ready: invitations and reset links are emailed.' : 'Not set up yet. Until it is, you’ll be shown invitation links to pass on yourself.';
   if (!$('email-test-to').value && me && me.email.includes('@')) $('email-test-to').value = me.email;
+  const signIn = await get('/api/settings/sign-in');
+  if (generation !== navigation) return;
+  $('signin-roles').replaceChildren(...signIn.eligible_roles.map(role => h('label', {class: 'check'},
+    h('input', {type: 'checkbox', value: role.id, checked: signIn.email_code_roles.includes(role.id)}),
+    role.label, role.users ? h('small', {}, ` ${role.users} user${role.users === 1 ? '' : 's'} set to email`) : null)));
+  $('signin-status').textContent = !signIn.email_configured ? 'Email is not set up yet, so codes cannot be sent. Finish the section above first.'
+    : signIn.email_code_roles.length ? 'On for the ticked roles.' : 'Off: everyone uses the authenticator app.';
 }
+$('signin-form').addEventListener('submit', async event => {
+  event.preventDefault(); $('signin-save').disabled = true;
+  const roles = [...$('signin-roles').querySelectorAll('input:checked')].map(box => box.value);
+  try { await send('/api/settings/sign-in', {email_code_roles: roles}, 'PUT'); toast('Saved.'); await loadEmailSettings(); }
+  catch (error) { fail(error); } finally { $('signin-save').disabled = false; }
+});
 $('email-form').addEventListener('submit', async event => {
   event.preventDefault(); $('email-save').disabled = true;
   const data = {smtp_host: $('smtp-host').value.trim(), smtp_port: Number($('smtp-port').value), smtp_username: $('smtp-username').value.trim(),
@@ -1896,7 +1949,8 @@ $('email-test-form').addEventListener('submit', async event => {
 
 // ================================================================ ADMINISTRATION: AUDIT LOG
 let auditOldest = null;
-const AUDIT_WORDS = {'auth.signed_in': 'Signed in', 'auth.password_failed': 'Wrong password', 'auth.mfa_failed': 'Wrong authenticator code',
+const AUDIT_WORDS = {'auth.email_code_sent': 'Sign-in code emailed', 'auth.email_code_used': 'Signed in with an emailed code',
+  'auth.email_code_not_sent': 'Sign-in code email failed', 'settings.sign_in_updated': 'Email sign-in code roles changed', 'auth.signed_in': 'Signed in', 'auth.password_failed': 'Wrong password', 'auth.mfa_failed': 'Wrong authenticator code',
   'auth.recovery_code_used': 'Used a recovery code', 'auth.inactive_user': 'Deactivated user tried to sign in', 'user.created': 'User added',
   'user.updated': 'User changed', 'user.mfa_enabled': 'Authenticator set up', 'user.mfa_reset': 'Authenticator reset', 'user.password_set': 'Password set (invitation)',
   'user.password_reset': 'Password reset by link', 'user.password_changed': 'Password changed', 'user.unlocked': 'Account unlocked',
@@ -1932,7 +1986,10 @@ async function loadProfile() {
     ...(p.contractor_name ? [h('dt', {}, 'Contractor'), h('dd', {}, p.contractor_name)] : []),
     h('dt', {}, 'Exports'), h('dd', {}, p.can_export ? 'Allowed' : 'Not allowed'),
     h('dt', {}, 'Password changed'), h('dd', {}, p.password_changed_at ? timeCell(p.password_changed_at) : '—'));
-  $('my-mfa').textContent = `Authenticator app is on. ${p.recovery_codes_left} of 10 recovery codes left.`;
+  $('my-mfa').textContent = (p.mfa_method_effective === 'email' ? 'Your sign-in code is sent to your email.'
+    : p.mfa_method_effective === 'both' ? 'You can use the authenticator app or an emailed code.' : 'Authenticator app is on.')
+    + (p.mfa_enabled ? ` ${p.recovery_codes_left} of 10 recovery codes left.` : '');
+  $('recovery-form').hidden = !p.mfa_enabled;
   const list = $('my-sessions'); list.replaceChildren();
   for (const session of p.sessions) list.append(h('li', {}, h('div', {class: 'al-name'}, h('strong', {}, session.current ? 'This browser' : browserName(session.user_agent)),
     h('span', {}, `${session.ip} · signed in ${relTime(session.created_at)} · active ${relTime(session.last_seen)}`)), session.current ? pill('Current', 'ok') : null));

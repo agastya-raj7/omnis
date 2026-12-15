@@ -276,7 +276,8 @@ def create_app(device_only=False):
             sites = 'All sites' if user.get('all_sites') or user.get('role') == 'owner' else ', '.join(user.get('sites') or [])
             who = CURRENT.get()
             inviter = who.name if who and not who.via_token and who.user_id != 'cli' else ''
-            subject, text, html = mailer.invite(user['name'], url, SETUP_TOKEN_HOURS, user['email'], role, sites, inviter)
+            subject, text, html = mailer.invite(user['name'], url, SETUP_TOKEN_HOURS, user['email'], role, sites, inviter,
+                                                email_code=user.get('mfa_method_effective') == 'email')
         else:
             subject, text, html = mailer.reset(user['name'], url, RESET_TOKEN_HOURS)
         try:
@@ -303,7 +304,7 @@ def create_app(device_only=False):
         except PermissionError as error:
             login_throttle.failure(login_throttle.keys(client_ip(request)))
             raise HTTPException(401, str(error)) from None
-        response = JSONResponse({'stage': stage})
+        response = JSONResponse({'stage': stage, 'methods': db.mfa_choices(pending) if stage == 'mfa' else []})
         set_cookie(response, request, pending_cookie, pending, max_age=600)
         response.delete_cookie(session_cookie, path='/')
         return response
@@ -318,11 +319,39 @@ def create_app(device_only=False):
     def auth_mfa(request: Request, body=Depends(payload), db=Depends(store)):
         login_guard(request)
         try:
-            token = db.check_mfa(request.cookies.get(pending_cookie, ''), body[0].get('code'), client_ip(request))
+            token, detail = db.check_mfa_detail(request.cookies.get(pending_cookie, ''), body[0].get('code'), client_ip(request))
         except PermissionError as error:
             login_throttle.failure(login_throttle.keys(client_ip(request)))
             raise HTTPException(401, str(error)) from None
+        if detail['via'] == 'email' and detail['new_address']:
+            threading.Thread(target=notify, name='sign-in-notice', daemon=True, args=(
+                db, detail['user'], 'New sign-in with an email code',
+                'Your Omnis account was just signed in to with an emailed code, from an address it has not been used from in the last 30 days.',
+                client_ip(request))).start()
         return finish(request, token)
+
+    @app.post('/api/auth/mfa/email')
+    def auth_mfa_email(request: Request, db=Depends(store)):
+        """Email a one-time code for the pending sign-in (only for users an Owner has allowed it for)."""
+        from .accounts import EMAIL_CODE_SECONDS, RateLimited
+        login_guard(request)
+        pending = request.cookies.get(pending_cookie, '')
+        try:
+            user, code = db.issue_email_code(pending, client_ip(request))
+        except PermissionError as error:
+            login_throttle.failure(login_throttle.keys(client_ip(request)))
+            raise HTTPException(401, str(error)) from None
+        except RateLimited as error:
+            raise HTTPException(429, str(error), headers={'Retry-After': str(error.wait)}) from None
+        minutes = EMAIL_CODE_SECONDS // 60
+        try:
+            subject, text, html = mailer.sign_in_code(user['name'], code, minutes, client_ip(request))
+            mailer.send(db.email_settings(reveal=True), user['email'], subject, text, html)
+        except (mailer.MailError, RuntimeError) as error:
+            logging.getLogger('uvicorn.error').warning('Sign-in code email failed: %s', error)
+            db.discard_email_code(pending)
+            raise HTTPException(503, 'The code could not be emailed. Try again shortly, or contact your Omnis administrator.') from None
+        return {'sent': True, 'minutes': minutes, 'wait': 60}
 
     @app.get('/api/auth/mfa/setup')
     def auth_mfa_setup(request: Request, db=Depends(store)):
@@ -425,7 +454,7 @@ def create_app(device_only=False):
     # ---------------------------------------------------------------- users (Owner)
     @app.get('/api/users', dependencies=[Depends(need('users.manage'))])
     def users(db=Depends(store)):
-        return {'items': db.users(), 'roles': [{'id': k, 'label': v, 'permissions': sorted(ROLE_PERMISSIONS[k])} for k, v in ROLES.items()]}
+        return {'items': db.users(), 'email_code_roles': db.sign_in_settings()['email_code_roles'], 'roles': [{'id': k, 'label': v, 'permissions': sorted(ROLE_PERMISSIONS[k])} for k, v in ROLES.items()]}
 
     @app.post('/api/users', dependencies=[Depends(need('users.manage'))], status_code=201)
     def create_user(body=Depends(payload), db=Depends(store)):
@@ -489,6 +518,14 @@ def create_app(device_only=False):
     @app.put('/api/settings/email', dependencies=[Depends(need('settings.manage'))])
     def save_email_settings(body=Depends(payload), db=Depends(store)):
         return db.save_email_settings(body[0])
+
+    @app.get('/api/settings/sign-in', dependencies=[Depends(need('settings.manage'))])
+    def sign_in_settings(db=Depends(store)):
+        return db.sign_in_settings()
+
+    @app.put('/api/settings/sign-in', dependencies=[Depends(need('settings.manage'))])
+    def save_sign_in_settings(body=Depends(payload), db=Depends(store)):
+        return db.save_sign_in_settings(body[0])
 
     @app.post('/api/settings/email/test', dependencies=[Depends(need('settings.manage'))])
     def test_email(body=Depends(payload), db=Depends(store)):

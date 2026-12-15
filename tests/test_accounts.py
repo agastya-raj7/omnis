@@ -303,7 +303,7 @@ class AccountTests(unittest.TestCase):
         self.assertIn('deactivated', refused.json()['detail'])
 
     def test_every_portal_api_route_requires_a_permission_or_is_public_by_design(self):
-        public = {'/healthz', '/api/auth/login', '/api/auth/mfa', '/api/auth/mfa/setup', '/api/auth/mfa/qr.svg',
+        public = {'/healthz', '/api/auth/login', '/api/auth/mfa', '/api/auth/mfa/email', '/api/auth/mfa/setup', '/api/auth/mfa/qr.svg',
                   '/api/auth/logout', '/api/auth/link', '/api/auth/forgot', '/api/simulator/{device_id}/events'}
         signed_in = {'/api/auth/me', '/api/profile', '/api/profile/password', '/api/profile/recovery-codes',
                      '/api/profile/sessions/end-others', '/api/sites'}
@@ -442,6 +442,176 @@ class AccountTests(unittest.TestCase):
         self.assertEqual(self.client.put('/api/employees/P1', headers=self.admin, json={'name': 'P x', 'site': 'Pune Plant 1', 'version': 1}).status_code, 200)
 
     # ------------------------------------------------------------------ email
+    def test_email_sign_in_codes(self):
+        """Second step by emailed code: only for allowed roles and users, one use, one sign-in attempt, rate limited."""
+        import re
+        sent = []
+
+        class FakeSMTP:
+            def __init__(self, host, port, timeout): pass
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def ehlo(self): pass
+            def has_extn(self, name): return True
+            def starttls(self, context): pass
+            def login(self, user, password): pass
+            def send_message(self, message):
+                sent.append((message['To'], message['Subject'], message.get_body(('plain',)).get_content()))
+
+        def emailed_code(to):
+            text = [m for m in sent if m[0] == to and 'sign-in code' in m[1]][-1][2]
+            return re.search(r'code: (\d{3}) (\d{3})', text).group(1, 2)
+
+        def login(browser, email):
+            response = browser.post('/api/auth/login', headers=H, json={'email': email, 'password': PASSWORD})
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()
+
+        def database():
+            from attendance.store import Store
+            url = self.database_url()
+            return Store(url.removeprefix('sqlite:///') if url.startswith('sqlite') else url)
+
+        # Settings: only the non-admin roles can ever be ticked.
+        self.assertEqual(self.client.get('/api/settings/sign-in', headers=self.admin).json()['email_code_roles'], [])
+        for bad in (['owner'], ['terminal_manager'], 'viewer', [1]):
+            self.assertEqual(self.client.put('/api/settings/sign-in', headers=self.admin, json={'email_code_roles': bad}).status_code, 400, bad)
+        # Until a role is ticked nobody can be given email codes.
+        refused = self.client.post('/api/users', headers=self.admin, json={'email': 'v@parason.com', 'name': 'V', 'role': 'viewer', 'all_sites': True, 'mfa_method': 'email'})
+        self.assertEqual(refused.status_code, 400, refused.text)
+        saved = self.client.put('/api/settings/sign-in', headers=self.admin, json={'email_code_roles': ['viewer']})
+        self.assertEqual(saved.json()['email_code_roles'], ['viewer'])
+        for role in ('owner', 'terminal_manager', 'hr_admin'):
+            body = {'email': f'{role}@parason.com', 'name': 'X', 'role': role, 'all_sites': True, 'mfa_method': 'email'}
+            self.assertEqual(self.client.post('/api/users', headers=self.admin, json=body).status_code, 400, role)
+        self.assertEqual(self.client.post('/api/users', headers=self.admin, json={'email': 'v@parason.com', 'name': 'V', 'role': 'viewer', 'all_sites': True, 'mfa_method': 'sms'}).status_code, 400)
+
+        user, browser = self.make_user('v@parason.com', 'viewer', mfa_method='email')
+        self.assertEqual((user['mfa_method'], user['mfa_method_effective'], user['mfa_ready']), ('email', 'email', True))
+        state = login(browser, 'v@parason.com')
+        self.assertEqual((state['stage'], state['methods']), ('mfa', ['email']))   # no authenticator set-up step
+        self.assertEqual(browser.get('/api/auth/me').status_code, 401)
+        # Email not configured: clear error, and the unsent code does not count against the user.
+        self.assertEqual(browser.post('/api/auth/mfa/email', headers=H).status_code, 503)
+        self.assertEqual(browser.post('/api/auth/mfa/email').status_code, 403)   # CSRF header
+        self.client.put('/api/settings/email', headers=self.admin, json={
+            'smtp_host': 'email-smtp.us-east-1.amazonaws.com', 'smtp_port': 587, 'smtp_username': 'AKIAEXAMPLE',
+            'smtp_password': 'smtp-secret-value', 'smtp_from_email': 'omnis@parason.com'})
+        self.assertNotIn('email_code_roles', self.client.get('/api/settings/email', headers=self.admin).json())
+        with patch('smtplib.SMTP', FakeSMTP):
+            first = browser.post('/api/auth/mfa/email', headers=H)
+            self.assertEqual(first.status_code, 200, first.text)
+            again = browser.post('/api/auth/mfa/email', headers=H)
+            self.assertEqual(again.status_code, 429)   # one per minute
+            self.assertTrue(int(again.headers['retry-after']) >= 1)
+        code = ''.join(emailed_code('v@parason.com'))
+        self.assertNotIn(code, sent[-1][1])   # never in the subject line
+        self.assertNotIn(code, first.text)
+        db = database()
+        with db.connect() as connection:
+            stored = [dict(r) for r in connection.execute('SELECT * FROM user_email_codes')]
+        self.assertEqual(len(stored), 1)
+        self.assertNotIn(code, str(stored))   # only a hash is kept
+        # The code belongs to the sign-in that asked for it: a second attempt with the password cannot use it.
+        thief = self.new_client()
+        login(thief, 'v@parason.com')
+        self.assertEqual(thief.post('/api/auth/mfa', headers=H, json={'code': code}).status_code, 401)
+        wrong = '000000' if code != '000000' else '111111'
+        self.assertEqual(browser.post('/api/auth/mfa', headers=H, json={'code': wrong}).status_code, 401)
+        with patch('smtplib.SMTP', FakeSMTP):
+            done = browser.post('/api/auth/mfa', headers=H, json={'code': f'{code[:3]} {code[3:]}'})
+            self.assertEqual(done.status_code, 200, done.text)
+            for _ in range(40):   # the new-address notice is mailed in the background
+                if any('security notice' in m[1] for m in sent):
+                    break
+                time.sleep(0.05)
+        self.assertEqual(browser.get('/api/auth/me').json()['email'], 'v@parason.com')
+        self.assertTrue(any(m[0] == 'v@parason.com' and 'security notice' in m[1] for m in sent))
+        # Used once: the same code is dead, also for a fresh attempt.
+        replay = self.new_client()
+        login(replay, 'v@parason.com')
+        self.assertEqual(replay.post('/api/auth/mfa', headers=H, json={'code': code}).status_code, 401)
+        actions = [r['action'] for r in self.client.get('/api/audit', headers=self.admin).json()]
+        self.assertIn('auth.email_code_sent', actions)
+        self.assertIn('auth.email_code_used', actions)
+        # Expired codes are refused; five an hour at most.
+        with db.connect() as connection:
+            connection.execute("UPDATE user_email_codes SET created_at='2020-01-01T00:00:00.000000+00:00'")
+            connection.execute('UPDATE users SET mfa_failed=0')
+        late = self.new_client()
+        login(late, 'v@parason.com')
+        with patch('smtplib.SMTP', FakeSMTP):
+            self.assertEqual(late.post('/api/auth/mfa/email', headers=H).status_code, 200)
+        with db.connect() as connection:
+            connection.execute("UPDATE user_email_codes SET expires_at='2020-01-01T00:00:00.000000+00:00' WHERE used_at IS NULL")
+        self.assertEqual(late.post('/api/auth/mfa', headers=H, json={'code': ''.join(emailed_code('v@parason.com'))}).status_code, 401)
+        with db.connect() as connection:
+            connection.execute('UPDATE users SET mfa_failed=0')
+            moment = connection.execute('SELECT MAX(created_at) AS m FROM user_email_codes').fetchone()['m']
+            from datetime import datetime, timedelta
+            for n in range(1, 5):
+                earlier = (datetime.fromisoformat(moment) - timedelta(minutes=2 * n)).isoformat(timespec='microseconds')
+                connection.execute("INSERT INTO user_email_codes(id,user_id,session_id,code_hash,created_at,expires_at,used_at) VALUES(?,?,?,?,?,?,?)",
+                                   (f'old{n}', user['id'], 'x', 'x', earlier, earlier, earlier))
+            connection.execute('UPDATE user_email_codes SET created_at=? WHERE created_at=?',
+                               ((datetime.fromisoformat(moment) - timedelta(minutes=1, seconds=5)).isoformat(timespec='microseconds'), moment))
+        with patch('smtplib.SMTP', FakeSMTP):
+            capped = late.post('/api/auth/mfa/email', headers=H)
+        self.assertEqual(capped.status_code, 429, capped.text)
+        self.assertIn('Too many codes', capped.json()['detail'])
+        # Five wrong codes lock the code step exactly as with the app.
+        with db.connect() as connection:
+            connection.execute('DELETE FROM user_email_codes')
+        guess = self.new_client()
+        login(guess, 'v@parason.com')
+        for _ in range(5):
+            self.assertEqual(guess.post('/api/auth/mfa', headers=H, json={'code': '123456'}).status_code, 401)
+        self.assertIn('locked', guess.post('/api/auth/login', headers=H, json={'email': 'v@parason.com', 'password': PASSWORD}).json()['detail'])
+        self.assertEqual(self.client.post(f"/api/users/{user['id']}/unlock", headers=self.admin).status_code, 200)
+
+        # "Either": the app is set up first, then both are offered and both work.
+        both, both_browser = self.make_user('both@parason.com', 'viewer', mfa_method='both')
+        self.assertEqual(login(both_browser, 'both@parason.com')['stage'], 'mfa_setup')
+        self.assertEqual(both_browser.post('/api/auth/mfa/email', headers=H).status_code, 401)   # not before the app exists
+        self.sign_in(both_browser, 'both@parason.com')
+        chooser = self.new_client()
+        self.assertEqual(login(chooser, 'both@parason.com')['methods'], ['app', 'email'])
+        with patch('smtplib.SMTP', FakeSMTP):
+            self.assertEqual(chooser.post('/api/auth/mfa/email', headers=H).status_code, 200)
+            self.assertEqual(chooser.post('/api/auth/mfa', headers=H, json={'code': ''.join(emailed_code('both@parason.com'))}).status_code, 200)
+        by_app = self.new_client()
+        login(by_app, 'both@parason.com')
+        self.assertEqual(by_app.post('/api/auth/mfa', headers=H, json={'code': self.code('both@parason.com', 1)}).status_code, 200)
+
+        # An app-only user cannot ask for a code, and an emailed-style guess does not work.
+        _, app_browser, _ = self.person('apponly@parason.com', 'viewer')
+        app_only = self.new_client()
+        self.assertEqual(login(app_only, 'apponly@parason.com')['methods'], ['app'])
+        self.assertEqual(app_only.post('/api/auth/mfa/email', headers=H).status_code, 401)
+
+        # Changing the method ends the person's sessions; a role that is never allowed falls back to the app.
+        self.assertEqual(chooser.get('/api/auth/me').status_code, 200)
+        changed = self.client.put(f"/api/users/{both['id']}", headers=self.admin, json={'mfa_method': 'app'})
+        self.assertEqual(changed.json()['mfa_method'], 'app')
+        self.assertEqual(chooser.get('/api/auth/me').status_code, 401)
+        promoted = self.client.put(f"/api/users/{user['id']}", headers=self.admin, json={'role': 'terminal_manager'})
+        self.assertEqual((promoted.json()['mfa_method'], promoted.json()['mfa_ready']), ('app', False))
+        self.assertEqual(self.client.put(f"/api/users/{user['id']}", headers=self.admin, json={'mfa_method': 'email'}).status_code, 400)
+        self.assertEqual(login(self.new_client(), 'v@parason.com')['stage'], 'mfa_setup')
+
+        # Unticking the role sends its users back to the app at once, without touching their setting.
+        third, third_browser = self.make_user('third@parason.com', 'viewer', mfa_method='email')
+        waiting = self.new_client()
+        self.assertEqual(login(waiting, 'third@parason.com')['methods'], ['email'])
+        self.assertEqual(self.client.put('/api/settings/sign-in', headers=self.admin, json={'email_code_roles': []}).status_code, 200)
+        with patch('smtplib.SMTP', FakeSMTP):
+            self.assertEqual(waiting.post('/api/auth/mfa/email', headers=H).status_code, 401)
+        self.assertEqual(login(self.new_client(), 'third@parason.com')['stage'], 'mfa_setup')
+        listed = [u for u in self.client.get('/api/users', headers=self.admin).json()['items'] if u['email'] == 'third@parason.com'][0]
+        self.assertEqual((listed['mfa_method'], listed['mfa_method_effective'], listed['mfa_ready']), ('email', 'app', False))
+        if db.pool:
+            db.pool.close()
+
     def test_email_settings_hide_password_and_send_invites_with_starttls(self):
         sent = []
 

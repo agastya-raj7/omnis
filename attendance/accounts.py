@@ -18,6 +18,14 @@ from datetime import datetime, timedelta, timezone
 
 from .errors import Conflict, NotFound
 
+
+class RateLimited(Exception):
+    """Asked again too soon; .wait is the number of seconds to wait."""
+
+    def __init__(self, message, wait):
+        super().__init__(message)
+        self.wait = wait
+
 ROLES = {
     'owner': 'Owner',
     'terminal_manager': 'Terminal Manager',
@@ -38,6 +46,13 @@ ROLE_PERMISSIONS = {
     'viewer': frozenset({'dashboard.view', 'terminals.view', 'punches.view', 'reports.view'}),
 }
 EXPORT_ROLES = ('hr_admin', 'viewer')  # data.export is a per-user switch for these roles; Owner always has it.
+# Second sign-in step. Roles that manage users, settings or terminals (Owner, Terminal Manager) always
+# use the authenticator app; the others may use an emailed code when an Owner allows the role in Settings.
+EMAIL_CODE_ROLES = ('hr_admin', 'enrolment_operator', 'viewer')
+MFA_METHODS = ('app', 'email', 'both')
+EMAIL_CODE_SECONDS = 10 * 60
+EMAIL_CODE_GAP_SECONDS = 60
+EMAIL_CODES_PER_HOUR = 5
 
 IDLE_SECONDS = 30 * 60
 ABSOLUTE_SECONDS = 12 * 3600
@@ -359,16 +374,39 @@ class Accounts:
                              'ORDER BY created_at DESC LIMIT 1', (row['id'],)).fetchone()
         sessions = db.execute("SELECT COUNT(*) AS n FROM user_sessions WHERE user_id=? AND stage='full' AND expires_at>?",
                               (row['id'], now())).fetchone()['n']
+        method = self._mfa_method(db, row)
         return {'id': row['id'], 'email': row['email'], 'name': row['name'], 'role': row['role'],
                 'role_label': ROLES[row['role']], 'all_sites': bool(row['all_sites']) or row['role'] == 'owner',
                 'sites': sites, 'contractor_name': row['contractor_name'],
                 'can_export': row['role'] == 'owner' or (row['role'] in EXPORT_ROLES and bool(row['can_export'])),
                 'active': bool(row['active']), 'password_set': bool(row['password_hash']),
-                'mfa_enabled': bool(row['totp_enabled']), 'locked_until': max(row['locked_until'] or '', row['mfa_locked_until'] or '') or None,
+                'mfa_enabled': bool(row['totp_enabled']), 'mfa_method': row['mfa_method'],
+                'mfa_method_effective': method, 'mfa_ready': bool(row['totp_enabled']) or method == 'email',
+                'locked_until': max(row['locked_until'] or '', row['mfa_locked_until'] or '') or None,
                 'last_login_at': row['last_login_at'], 'last_login_ip': row['last_login_ip'],
                 'password_changed_at': row['password_changed_at'], 'created_at': row['created_at'],
                 'setup_pending': bool(pending and pending['expires_at'] > now()) and not row['password_hash'],
                 'active_sessions': sessions}
+
+    # -------------------------------------------------------------- second-step method
+    def _email_code_roles(self, db):
+        row = db.execute("SELECT value FROM app_settings WHERE key='email_code_roles'").fetchone()
+        chosen = set((row['value'] if row else '').split(','))
+        return [role for role in EMAIL_CODE_ROLES if role in chosen]
+
+    def _mfa_method(self, db, user):
+        """The method in force: the Owner's choice, but only while the user's role is allowed email codes."""
+        return user['mfa_method'] if user['role'] in self._email_code_roles(db) else 'app'
+
+    def _mfa_choices(self, db, user):
+        """What a user at the code step may use right now."""
+        method = self._mfa_method(db, user)
+        choices = []
+        if method in ('app', 'both') and user['totp_enabled'] and user['totp_secret']:
+            choices.append('app')
+        if method in ('email', 'both'):
+            choices.append('email')
+        return choices
 
     def users(self):
         with self.connect() as db:
@@ -409,22 +447,29 @@ class Accounts:
             raise ValueError('can_export must be true or false')
         if role not in EXPORT_ROLES:
             can_export = role == 'owner'
+        method = payload.get('mfa_method', existing['mfa_method'] if existing else 'app')
+        if method not in MFA_METHODS:
+            raise ValueError('mfa_method must be app, email or both')
+        if method != 'app' and role not in self._email_code_roles(db):
+            if 'mfa_method' in payload:
+                raise ValueError('Email sign-in codes are not allowed for this role. An Owner can allow a role under Settings → Email.')
+            method = 'app'
         return {'role': role, 'name': name.strip(), 'all_sites': all_sites, 'sites': sites,
-                'contractor_name': contractor, 'can_export': can_export}
+                'contractor_name': contractor, 'can_export': can_export, 'mfa_method': method}
 
     def create_user(self, payload):
         from .management import only
-        only(payload, ('email', 'name', 'role', 'all_sites', 'sites', 'contractor_name', 'can_export'))
+        only(payload, ('email', 'name', 'role', 'all_sites', 'sites', 'contractor_name', 'can_export', 'mfa_method'))
         email = clean_email(payload.get('email'))
         with self.connect() as db:
             if db.execute('SELECT 1 FROM users WHERE email=?', (email,)).fetchone():
                 raise Conflict('A user with this email already exists')
             fields = self._validate_user_fields(db, payload)
             user_id, moment = secrets.token_hex(12), now()
-            db.execute('INSERT INTO users(id,email,name,role,all_sites,contractor_name,can_export,active,created_at,updated_at) '
-                       'VALUES(?,?,?,?,?,?,?,?,?,?)',
+            db.execute('INSERT INTO users(id,email,name,role,all_sites,contractor_name,can_export,mfa_method,active,created_at,updated_at) '
+                       'VALUES(?,?,?,?,?,?,?,?,?,?,?)',
                        (user_id, email, fields['name'], fields['role'], int(fields['all_sites']), fields['contractor_name'],
-                        int(fields['can_export']), 1, moment, moment))
+                        int(fields['can_export']), fields['mfa_method'], 1, moment, moment))
             for site in fields['sites']:
                 db.execute('INSERT INTO user_sites(user_id,site) VALUES(?,?)', (user_id, site))
             token = self._issue_token(db, user_id, 'setup')
@@ -436,7 +481,7 @@ class Accounts:
 
     def update_user(self, user_id, payload):
         from .management import only
-        only(payload, ('name', 'role', 'all_sites', 'sites', 'contractor_name', 'can_export', 'active'))
+        only(payload, ('name', 'role', 'all_sites', 'sites', 'contractor_name', 'can_export', 'mfa_method', 'active'))
         me = CURRENT.get()
         with self.connect() as db:
             if self.pool is None:
@@ -452,13 +497,13 @@ class Accounts:
                 raise Conflict('You cannot change your own role or deactivate yourself')
             if row['role'] == 'owner' and row['active'] and (fields['role'] != 'owner' or not active) and not self._owner_count(db, user_id):
                 raise Conflict('Omnis must keep at least one active Owner')
-            db.execute('UPDATE users SET name=?,role=?,all_sites=?,contractor_name=?,can_export=?,active=?,updated_at=? WHERE id=?',
+            db.execute('UPDATE users SET name=?,role=?,all_sites=?,contractor_name=?,can_export=?,mfa_method=?,active=?,updated_at=? WHERE id=?',
                        (fields['name'], fields['role'], int(fields['all_sites']), fields['contractor_name'],
-                        int(fields['can_export']), int(active), now(), user_id))
+                        int(fields['can_export']), fields['mfa_method'], int(active), now(), user_id))
             db.execute('DELETE FROM user_sites WHERE user_id=?', (user_id,))
             for site in fields['sites']:
                 db.execute('INSERT INTO user_sites(user_id,site) VALUES(?,?)', (user_id, site))
-            changes = [k for k in ('name', 'role', 'contractor_name') if fields[k] != row[k]]
+            changes = [k for k in ('name', 'role', 'contractor_name', 'mfa_method') if fields[k] != row[k]]
             if bool(row['all_sites']) != fields['all_sites']:
                 changes.append('all_sites')
             if bool(row['can_export']) != fields['can_export']:
@@ -478,6 +523,7 @@ class Accounts:
             row = self._user_row(db, user_id)
             db.execute("UPDATE users SET totp_secret='',totp_enabled=0,totp_last_step=0,updated_at=? WHERE id=?", (now(), user_id))
             db.execute('DELETE FROM recovery_codes WHERE user_id=?', (user_id,))
+            db.execute('DELETE FROM user_email_codes WHERE user_id=?', (user_id,))
             db.execute('DELETE FROM user_sessions WHERE user_id=?', (user_id,))
             self._audit(db, 'user.mfa_reset', '', row['email'])
             return self._public_user(db, self._user_row(db, user_id))
@@ -506,7 +552,7 @@ class Accounts:
             purpose = 'setup' if not row['password_hash'] else purpose
             token = self._issue_token(db, user_id, purpose)
             self._audit(db, f'user.{purpose}_link_issued', '', row['email'])
-            return dict(row), token, purpose
+            return {**dict(row), 'mfa_method_effective': self._mfa_method(db, row)}, token, purpose
 
     def _issue_token(self, db, user_id, purpose):
         token = secrets.token_urlsafe(32)
@@ -522,7 +568,7 @@ class Accounts:
         with self.connect() as db:
             row = db.execute('SELECT * FROM users WHERE email=?', (email,)).fetchone()
             if row:
-                db.execute("UPDATE users SET role='owner',all_sites=1,active=1,failed_logins=0,locked_until=NULL,mfa_failed=0,mfa_locked_until=NULL,updated_at=? WHERE id=?",
+                db.execute("UPDATE users SET role='owner',mfa_method='app',all_sites=1,active=1,failed_logins=0,locked_until=NULL,mfa_failed=0,mfa_locked_until=NULL,updated_at=? WHERE id=?",
                            (now(), row['id']))
                 token = self._issue_token(db, row['id'], 'setup' if not row['password_hash'] else 'reset')
                 self._audit(db, 'user.owner_recovered_cli', '', email)
@@ -633,7 +679,8 @@ class Accounts:
                     db.execute('UPDATE user_login_ips SET failed=0,locked_until=NULL WHERE user_id=? AND ip=?', (row['id'], ip[:64]))
                 else:
                     db.execute('UPDATE users SET failed_logins=0,locked_until=NULL WHERE id=?', (row['id'],))
-                stage = 'mfa' if row['totp_enabled'] else 'mfa_setup'
+                # Email-only users never set up the app; everyone else must have it before the code step.
+                stage = 'mfa' if row['totp_enabled'] or self._mfa_method(db, row) == 'email' else 'mfa_setup'
                 token = self._new_session(db, row['id'], stage, ip, agent)
         # Raised only after the failure count is committed.
         if error:
@@ -686,7 +733,54 @@ class Accounts:
         self._audit(db, 'auth.signed_in', '', f'ip={ip}', who=user['email'])
         return token
 
-    def verify_mfa(self, token, code, ip, clock=time.time):
+    def mfa_choices(self, token):
+        """Ways the pending sign-in may finish: ['app'], ['email'] or both."""
+        session, user = self.session(token, touch=False)
+        if not session or session['stage'] != 'mfa':
+            return []
+        with self.connect() as db:
+            return self._mfa_choices(db, user)
+
+    def issue_email_code(self, token, ip):
+        """Create a one-time code for this pending sign-in. Returns (user, code); the caller emails it."""
+        session, user = self.session(token, touch=False)
+        if not session or session['stage'] != 'mfa':
+            raise PermissionError('Your sign-in expired. Start again.')
+        with self.connect() as db:
+            if self.pool is None:
+                db.execute('BEGIN IMMEDIATE')
+            user = db.execute('SELECT * FROM users WHERE id=?' + (' FOR UPDATE' if self.pool else ''), (user['id'],)).fetchone()
+            moment = now()
+            if 'email' not in self._mfa_choices(db, user):
+                raise PermissionError('Email codes are not turned on for this account.')
+            if user['mfa_locked_until'] and user['mfa_locked_until'] > moment:
+                raise PermissionError('Too many wrong attempts. This account is locked for 15 minutes, or until an Owner unlocks it.')
+            recent = [r['created_at'] for r in db.execute('SELECT created_at FROM user_email_codes WHERE user_id=? AND created_at>? '
+                                                          'ORDER BY created_at DESC', (user['id'], later(-3600)))]
+            if recent and recent[0] > later(-EMAIL_CODE_GAP_SECONDS):
+                wait = EMAIL_CODE_GAP_SECONDS - int((datetime.now(timezone.utc) - datetime.fromisoformat(recent[0])).total_seconds())
+                raise RateLimited('A code was just sent. Wait a minute before asking for another.', max(wait, 1))
+            if len(recent) >= EMAIL_CODES_PER_HOUR:
+                raise RateLimited('Too many codes were requested. Try again later, or contact your Omnis administrator.', 900)
+            code = f'{secrets.randbelow(10 ** 6):06d}'
+            # A new code replaces any earlier one; day-old rows are only kept for the hourly count.
+            db.execute('UPDATE user_email_codes SET used_at=? WHERE user_id=? AND used_at IS NULL', (moment, user['id']))
+            db.execute('DELETE FROM user_email_codes WHERE created_at<?', (later(-86400),))
+            db.execute('INSERT INTO user_email_codes(id,user_id,session_id,code_hash,created_at,expires_at) VALUES(?,?,?,?,?,?)',
+                       (secrets.token_hex(12), user['id'], session['id'], digest(f"{session['id']}:{code}"), moment, later(EMAIL_CODE_SECONDS)))
+            self._audit(db, 'auth.email_code_sent', '', f'ip={ip}', who=user['email'])
+            return dict(user), code
+
+    def discard_email_code(self, token):
+        """The email could not be sent: drop the unsent code so the user can ask again at once."""
+        session, user = self.session(token, touch=False)
+        if session:
+            with self.connect() as db:
+                db.execute('DELETE FROM user_email_codes WHERE session_id=? AND used_at IS NULL', (session['id'],))
+                self._audit(db, 'auth.email_code_not_sent', '', '', who=user['email'])
+
+    def verify_mfa_detail(self, token, code, ip, clock=time.time):
+        """Returns (session token, details) or None. details: via = app | email | recovery, new_address, user."""
         session, user = self.session(token, touch=False)
         if not session or session['stage'] != 'mfa':
             raise PermissionError('Your sign-in expired. Start again.')
@@ -699,26 +793,48 @@ class Accounts:
                 return None
             code = code if isinstance(code, str) else ''
             normalized = normalise_code(code)
-            step = totp_match(self.vault.open(user['totp_secret']), (code or '').strip().replace(' ', ''),
-                              user['totp_last_step'], clock) if len(normalized) == 6 and normalized.isdigit() else None
-            if step:
-                db.execute('UPDATE users SET totp_last_step=? WHERE id=?', (step, user['id']))
+            choices = self._mfa_choices(db, user)
+            via = None
+            if len(normalized) == 6 and normalized.isdigit():
+                if 'app' in choices:
+                    step = totp_match(self.vault.open(user['totp_secret']), normalized, user['totp_last_step'], clock)
+                    if step:
+                        db.execute('UPDATE users SET totp_last_step=? WHERE id=?', (step, user['id']))
+                        via = 'app'
+                if not via and 'email' in choices:
+                    # Only the code emailed for THIS sign-in attempt counts, once, within ten minutes.
+                    hit = db.execute('SELECT id FROM user_email_codes WHERE user_id=? AND session_id=? AND code_hash=? '
+                                     'AND used_at IS NULL AND expires_at>?',
+                                     (user['id'], session['id'], digest(f"{session['id']}:{normalized}"), now())).fetchone()
+                    if hit:
+                        db.execute('UPDATE user_email_codes SET used_at=? WHERE user_id=? AND used_at IS NULL', (now(), user['id']))
+                        self._audit(db, 'auth.email_code_used', '', f'ip={ip}', who=user['email'])
+                        via = 'email'
             elif len(normalized) == 10:
                 hit = db.execute('SELECT code_hash FROM recovery_codes WHERE user_id=? AND code_hash=? AND used_at IS NULL',
                                  (user['id'], digest(normalized))).fetchone()
-                if not hit:
-                    return self._mfa_failed(db, session, user, ip)
-                db.execute('UPDATE recovery_codes SET used_at=? WHERE user_id=? AND code_hash=?', (now(), user['id'], hit['code_hash']))
-                self._audit(db, 'auth.recovery_code_used', '', '', who=user['email'])
-            else:
+                if hit:
+                    db.execute('UPDATE recovery_codes SET used_at=? WHERE user_id=? AND code_hash=?', (now(), user['id'], hit['code_hash']))
+                    self._audit(db, 'auth.recovery_code_used', '', '', who=user['email'])
+                    via = 'recovery'
+            if not via:
                 return self._mfa_failed(db, session, user, ip)
-            return self._finish_mfa(db, session['id'], user, ip)
+            known = db.execute('SELECT 1 FROM user_login_ips WHERE user_id=? AND ip=? AND last_success>?',
+                               (user['id'], ip[:64], later(-KNOWN_IP_SECONDS))).fetchone()
+            return self._finish_mfa(db, session['id'], user, ip), {'via': via, 'new_address': not known, 'user': dict(user)}
 
-    def check_mfa(self, token, code, ip, clock=time.time):
-        result = self.verify_mfa(token, code, ip, clock)
+    def verify_mfa(self, token, code, ip, clock=time.time):
+        result = self.verify_mfa_detail(token, code, ip, clock)
+        return result[0] if result else None
+
+    def check_mfa_detail(self, token, code, ip, clock=time.time):
+        result = self.verify_mfa_detail(token, code, ip, clock)
         if result is None:
             raise PermissionError('That code didn’t match. Type the newest 6-digit code, or a recovery code.')
         return result
+
+    def check_mfa(self, token, code, ip, clock=time.time):
+        return self.check_mfa_detail(token, code, ip, clock)[0]
 
     def _mfa_failed(self, db, session, user, ip):
         # Own counter and lock: signing in again with the password does not reset them.
@@ -727,6 +843,7 @@ class Accounts:
         db.execute('UPDATE users SET mfa_failed=?,mfa_locked_until=? WHERE id=?', (0 if locked else failures, locked, user['id']))
         if locked:
             db.execute("DELETE FROM user_sessions WHERE user_id=? AND stage='mfa'", (user['id'],))
+            db.execute('UPDATE user_email_codes SET used_at=? WHERE user_id=? AND used_at IS NULL', (now(), user['id']))
         self._audit(db, 'auth.mfa_failed', '', f'ip={ip}' + (' locked' if locked else ''), who=user['email'])
         # Commit the failure count (raising would roll it back).
         return None
@@ -810,6 +927,8 @@ class Accounts:
     def regenerate_recovery_codes(self, principal, code, clock=time.time):
         with self.connect() as db:
             user = self._user_row(db, principal.user_id)
+            if not user['totp_enabled'] or not user['totp_secret']:
+                raise ValueError('Recovery codes belong to the authenticator app, which is not set up on this account')
             code = code if isinstance(code, str) else ''
             step = totp_match(self.vault.open(user['totp_secret']), code.strip(), user['totp_last_step'], clock)
         if not step:
@@ -840,7 +959,7 @@ class Accounts:
         return {**self.SMTP_DEFAULTS, **rows}
 
     def email_settings(self, reveal=False):
-        values = self._settings()
+        values = {key: value for key, value in self._settings().items() if key in self.SMTP_DEFAULTS}
         password = values.pop('smtp_password')
         if reveal:
             values['smtp_password'] = self.vault.open(password) if password else ''
@@ -895,6 +1014,33 @@ class Accounts:
                     db.execute('INSERT OR REPLACE INTO app_settings(key,value,updated_at) VALUES(?,?,?)', (key, value, now()))
             self._audit(db, 'settings.email_updated', '', ','.join(sorted(updates)) or 'nothing')
         return self.email_settings()
+
+    def sign_in_settings(self):
+        with self.connect() as db:
+            chosen = self._email_code_roles(db)
+            using = {r['role']: r['n'] for r in db.execute("SELECT role,COUNT(*) AS n FROM users WHERE active=1 AND mfa_method<>'app' GROUP BY role")}
+        return {'email_code_roles': chosen,
+                'eligible_roles': [{'id': role, 'label': ROLES[role], 'users': using.get(role, 0)} for role in EMAIL_CODE_ROLES],
+                'email_configured': self.email_settings()['configured']}
+
+    def save_sign_in_settings(self, payload):
+        from .management import only
+        only(payload, ('email_code_roles',))
+        roles = payload.get('email_code_roles')
+        if not isinstance(roles, list) or len(roles) > len(EMAIL_CODE_ROLES) or not all(isinstance(r, str) and r in EMAIL_CODE_ROLES for r in roles):
+            raise ValueError('email_code_roles must be a list of: ' + ', '.join(EMAIL_CODE_ROLES))
+        value = ','.join(role for role in EMAIL_CODE_ROLES if role in roles)
+        with self.connect() as db:
+            if self.pool:
+                db.execute('INSERT INTO app_settings(key,value,updated_at) VALUES(?,?,?) '
+                           'ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at', ('email_code_roles', value, now()))
+            else:
+                db.execute('INSERT OR REPLACE INTO app_settings(key,value,updated_at) VALUES(?,?,?)', ('email_code_roles', value, now()))
+            # Pending code steps and unused codes of every user stop here; signed-in sessions carry on.
+            db.execute("DELETE FROM user_sessions WHERE stage<>'full'")
+            db.execute('UPDATE user_email_codes SET used_at=? WHERE used_at IS NULL', (now(),))
+            self._audit(db, 'settings.sign_in_updated', '', f"email codes: {value or 'no roles'}")
+        return self.sign_in_settings()
 
     def record_email_test(self, to):
         with self.connect() as db:

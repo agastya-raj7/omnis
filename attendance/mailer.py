@@ -135,8 +135,19 @@ def _fallback(url):
               size=12.5, color=MUTED, margin='14px 0 18px')
 
 
-def invite(name, url, hours, email='', role='', sites='', invited_by=''):
+def invite(name, url, hours, email='', role='', sites='', invited_by='', email_code=False):
     first = escape(name.split()[0] if name.split() else name)
+    if email_code:
+        steps = ['Choose a password &mdash; at least 12 characters. A short sentence works well.',
+                 'Each time you sign in, Omnis emails a 6-digit code to this address. Type it to finish signing in.']
+        next_text = 'Next: choose a password. Each time you sign in, Omnis emails you a 6-digit code to type in.\n\n'
+        never = 'Omnis will never ask for your password or sign-in code by email or phone.'
+    else:
+        steps = ['Choose a password &mdash; at least 12 characters. A short sentence works well.',
+                 'Install <strong>Microsoft Authenticator</strong> or <strong>Google Authenticator</strong> on your phone and scan the QR code Omnis shows.',
+                 'Save your 10 recovery codes. From then on you sign in with your password and the 6-digit code from your phone.']
+        next_text = 'Next: choose a password, add Omnis to Microsoft or Google Authenticator by scanning the QR code, and save your recovery codes.\n\n'
+        never = 'Omnis will never ask for your password or authenticator code by email or phone.'
     body = (_p(f'Hello {first},') +
             _p(f'An account has been created for you on <strong>Omnis</strong>, Parason&rsquo;s attendance and face-terminal system. '
                'Set it up in two minutes:') +
@@ -144,15 +155,13 @@ def invite(name, url, hours, email='', role='', sites='', invited_by=''):
             _button(url, 'Set up my account') +
             _p(f'This link works <strong>once</strong> and expires in <strong>{hours} hours</strong>.', size=13, color=MUTED) +
             _p('<strong>What happens next</strong>', margin='22px 0 4px') +
-            _steps(['Choose a password &mdash; at least 12 characters. A short sentence works well.',
-                    'Install <strong>Microsoft Authenticator</strong> or <strong>Google Authenticator</strong> on your phone and scan the QR code Omnis shows.',
-                    'Save your 10 recovery codes. From then on you sign in with your password and the 6-digit code from your phone.']) +
+            _steps(steps) +
             _fallback(url))
     html = _page('Your Omnis account is ready — set your password', 'Welcome to Omnis', body,
-                 'Omnis will never ask for your password or authenticator code by email or phone. If you were not expecting this invitation, ignore it &mdash; nothing happens until the link is used.')
+                 never + ' If you were not expecting this invitation, ignore it &mdash; nothing happens until the link is used.')
     text = (f'Hello {name},\n\nAn Omnis account has been created for you.\n' + (f'Role: {role}\n' if role else '') + (f'Sites: {sites}\n' if sites else '') +
             f'\nSet up your account (link works once, valid {hours} hours):\n{url}\n\n'
-            'Next: choose a password, add Omnis to Microsoft or Google Authenticator by scanning the QR code, and save your recovery codes.\n\n'
+            + next_text +
             'If you were not expecting this, ignore this email.\n\n— Omnis, Parason')
     return 'Welcome to Omnis — set up your account', text, html
 
@@ -170,6 +179,25 @@ def reset(name, url, hours):
             f'Choose a new password (link works once, valid {hours} hour):\n{url}\n\nYour authenticator app stays the same.\n\n'
             'If you did not ask for this, ignore this email; your password has not changed.\n\n— Omnis, Parason')
     return 'Reset your Omnis password', text, html
+
+
+def sign_in_code(name, code, minutes, ip=''):
+    """The one-time code for the second sign-in step. The code is kept out of the subject line."""
+    first = escape(name.split()[0] if name.split() else name)
+    shown = f'{code[:3]} {code[3:]}'
+    body = (_p(f'Hello {first},') + _p('Type this code on the Omnis sign-in page to finish signing in:') +
+            f'<p style="margin:18px 0;{FONT}font-size:34px;font-weight:800;letter-spacing:6px;color:{INK};text-align:center;'
+            f'background:{SOFT};border:1px solid {LINE};border-radius:10px;padding:16px 8px">{escape(shown)}</p>' +
+            _p(f'It works <strong>once</strong>, only for the sign-in that asked for it, and expires in <strong>{minutes} minutes</strong>.', size=13, color=MUTED) +
+            _facts([('Requested', _ist()), ('From', ip)]))
+    html = _page('Your Omnis sign-in code', 'Your sign-in code', body,
+                 '<strong>Didn&rsquo;t try to sign in?</strong> Someone knows your password. Do not share this code with anyone; '
+                 'change your password and tell your Omnis administrator.')
+    text = (f'Hello {name},\n\nYour Omnis sign-in code: {shown}\n\nIt works once and expires in {minutes} minutes.\n'
+            + (f'Requested from: {ip}\n' if ip else '') +
+            '\nIf you did not try to sign in, someone knows your password: do not share this code, change your password '
+            'and tell your Omnis administrator.\n\n— Omnis, Parason')
+    return 'Your Omnis sign-in code', text, html
 
 
 def notice(name, headline, detail, ip=''):
