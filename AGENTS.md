@@ -232,3 +232,9 @@ Obtain model, firmware, admin access, applicable vendor DAPI/PUSH documentation 
 - nginx: /api/auth/mfa/email added to the strict omnis_auth location. Audit: auth.email_code_sent / _used / _not_sent, settings.sign_in_updated. Invitation mail text differs for email-only users.
 - 191 tests pass on SQLite + PostgreSQL (test_email_sign_in_codes). UI (sign-in step, user dialog select, settings card, profile text) NOT browser-tested: no JS runner on this server.
 - Known trade-off (owner accepted): password reset also goes to the mailbox, so for email-code users the mailbox alone is enough to take the account.
+
+## 2026-12-24: Employees list - Excel-style column filters + Export to Excel (BUILT, NOT YET DEPLOYED; app only, no migration, no nginx change)
+- Owner request. GET /api/employees gains repeated query params groups (worker|staff|none), contractors ('' = none), sites, terminals (none|face|pending), status (active|inactive); empty = all. The terminal/face state is derived from the operation history, so that one filter is applied per 500-row batch in Python. Old single group/site params still work.
+- GET /api/employees/filter-options (employees.view): contractors + sites in the caller's scope. GET /api/employees/export.xlsx (employees.view + data.export): the list as searched/filtered, text cells only (no formula injection), audit data.exported.
+- UI: funnel button on the Group, Contractor, Sites, Terminals & face and Status headers opens a tick-list (Select all, search box when 9+ values, Apply, Clear filter); the toolbar Group/Site drop-downs were removed in favour of these; "Export to Excel" button for users with the export right. Sorting from the header is NOT included. NOT browser-tested (no JS runner on this server).
+- 193 tests pass on SQLite + PostgreSQL (test_employee_column_filters_and_export).

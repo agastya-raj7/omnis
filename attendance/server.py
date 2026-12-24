@@ -9,7 +9,7 @@ import secrets
 import sqlite3
 from contextlib import asynccontextmanager
 from pathlib import Path
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from .store import Store
 
@@ -624,8 +624,27 @@ def create_app(device_only=False):
         return db.matrix_auth_rejections(hours)
 
     @app.get('/api/employees', dependencies=[Depends(need('employees.view'))])
-    def employees(search: str = '', after: str = '', limit: int = 100, group: str = '', site: str = '', db=Depends(store)):
-        return db.employees(search, after, limit, group, site)
+    def employees(search: str = '', after: str = '', limit: int = 100, group: str = '', site: str = '',
+                  groups: list[str] = Query(default=[]), contractors: list[str] = Query(default=[]),
+                  sites: list[str] = Query(default=[]), terminals: list[str] = Query(default=[]),
+                  status: list[str] = Query(default=[]), db=Depends(store)):
+        filters = {'groups': groups, 'contractors': contractors, 'sites': sites, 'terminals': terminals, 'status': status}
+        return db.employees(search, after, limit, group, site, filters)
+
+    @app.get('/api/employees/filter-options', dependencies=[Depends(need('employees.view'))])
+    def employee_filter_options(db=Depends(store)):
+        return db.employee_filter_options()
+
+    @app.get('/api/employees/export.xlsx', dependencies=[Depends(need('employees.view', 'data.export'))])
+    def employee_export(search: str = '', groups: list[str] = Query(default=[]), contractors: list[str] = Query(default=[]),
+                        sites: list[str] = Query(default=[]), terminals: list[str] = Query(default=[]),
+                        status: list[str] = Query(default=[]), db=Depends(store)):
+        filters = {'groups': groups, 'contractors': contractors, 'sites': sites, 'terminals': terminals, 'status': status}
+        data, rows = db.employee_export(search, filters)
+        used = ' '.join(f'{key}={len(values)}' for key, values in filters.items() if values)
+        db.audit_export('employee-list.xlsx', f"rows={rows} search={'yes' if search else 'no'} filters: {used or 'none'}")
+        return Response(data, media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                        headers={'Content-Disposition': 'attachment; filename="omnis-employee-list.xlsx"'})
 
     def chosen_sites(data):
         sites = data.get('sites')

@@ -524,3 +524,15 @@ html:has(body.is-locked){scrollbar-gutter:auto}
 .alt-copy strong{display:block}
 .alt-copy span{font-size:13px;color:var(--muted)}
 #enrol-terminal{width:100%}
+
+/* Spreadsheet-style column filters (Employees) */
+.th-filter{display:inline-grid;place-items:center;width:22px;height:22px;margin-left:6px;padding:0;vertical-align:middle;border:1px solid transparent;border-radius:5px;background:transparent;color:#6b8183;cursor:pointer}
+.th-filter svg{width:13px;height:13px}
+.th-filter:hover,.th-filter:focus-visible{border-color:var(--line);background:#fff;color:var(--ink)}
+.th-filter.on{background:#175b49;border-color:#175b49;color:#fff}
+.filter-pop{position:fixed;z-index:60;width:260px;max-width:calc(100vw - 16px);padding:12px;background:#fff;border:1px solid var(--line);border-radius:10px;box-shadow:0 12px 34px #0d2a2533;display:grid;gap:8px}
+.filter-pop .filter-find{width:100%}
+.filter-pop .filter-all{padding-bottom:7px;border-bottom:1px solid var(--line-soft)}
+.filter-pop .filter-list{display:grid;gap:7px;max-height:240px;overflow:auto;padding:2px 0}
+.filter-pop .check{font-weight:500;flex-wrap:nowrap}
+.filter-pop .btn-row{margin-top:4px}

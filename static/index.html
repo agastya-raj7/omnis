@@ -167,13 +167,12 @@
         <section class="card">
           <div class="toolbar-row">
             <label class="search-field"><span class="sr-only">Search employees</span><span data-icon="search"></span><input type="search" id="employee-search-text" placeholder="Search by name, employee ID or contractor" autocomplete="off"></label>
-            <label class="inline-select">Group <select id="employee-group-filter"><option value="">All</option><option value="worker">Worker</option><option value="staff">Staff</option><option value="none">Not set</option></select></label>
-            <label class="inline-select">Site <select id="employee-site-filter"><option value="">All sites</option></select></label>
             <button type="button" class="btn small ghost" id="employee-filters-clear" hidden>Clear filters</button>
             <span class="muted" id="employee-count" aria-live="polite"></span>
+            <button type="button" class="btn" id="export-employees" data-perm="data.export" title="Download the list as shown, with the current search and filters"><span data-icon="download"></span>Export to Excel</button>
             <button type="button" class="btn danger-ghost" id="delete-selected" data-perm="employees.delete" disabled><span data-icon="trash"></span>Delete selected</button>
           </div>
-          <div class="table-wrap" tabindex="0" role="region" aria-label="Employees"><table class="data clickable"><thead><tr><th class="sel-col" data-perm="employees.delete"><input type="checkbox" id="select-all-employees" aria-label="Select all shown employees"></th><th>Employee</th><th>Group</th><th>Contractor</th><th>Sites</th><th>Terminals &amp; face</th><th>Status</th><th><span class="sr-only">Action</span></th></tr></thead><tbody id="employees"></tbody></table></div>
+          <div class="table-wrap" tabindex="0" role="region" aria-label="Employees"><table class="data clickable"><thead><tr><th class="sel-col" data-perm="employees.delete"><input type="checkbox" id="select-all-employees" aria-label="Select all shown employees"></th><th>Employee</th><th data-filter="groups">Group</th><th data-filter="contractors">Contractor</th><th data-filter="sites">Sites</th><th data-filter="terminals">Terminals &amp; face</th><th data-filter="status">Status</th><th><span class="sr-only">Action</span></th></tr></thead><tbody id="employees"></tbody></table></div>
           <div class="table-foot"><button type="button" id="more-employees" class="btn" hidden>Show more employees</button></div>
         </section>
       </section>

@@ -42,6 +42,40 @@ def _text(value):
 
 class Imports:
     # ------------------------------------------------------------------ template
+    def employee_export(self, search='', filters=None):
+        """The employee list as shown (same search and column filters) as a workbook. Returns (bytes, rows)."""
+        from xlsxwriter import Workbook
+        people, after = [], ''
+        while True:
+            page = self.employees(search, after, 200, filters=filters)
+            people += page['items']
+            if not page['next'] or len(people) >= 20000:
+                break
+            after = page['next']
+        states = {'none': 'Not set up', 'face': 'Face registered', 'pending': 'On terminal, no face yet'}
+        headers = ['Employee ID', 'Full name', 'Group', 'Contractor', 'Main site', 'All sites', 'On terminals',
+                   'Face registered on', 'Terminal status', 'Status']
+        widths = [16, 30, 11, 24, 18, 30, 30, 30, 24, 10]
+        output = BytesIO()
+        with Workbook(output, {'in_memory': True, 'strings_to_formulas': False, 'strings_to_urls': False, 'strings_to_numbers': False}) as book:
+            book.set_properties({'title': 'Omnis employees', 'company': 'Parason'})
+            head = book.add_format({'bold': True, 'font_color': '#FFFFFF', 'bg_color': '#175B49', 'border': 1, 'border_color': '#0F3D31', 'valign': 'vcenter'})
+            text = book.add_format({'num_format': '@'})
+            sheet = book.add_worksheet('Employees')
+            for col, (name, width) in enumerate(zip(headers, widths)):
+                sheet.set_column(col, col, width, text)
+                sheet.write_string(0, col, name, head)
+            for row, e in enumerate(people, 1):
+                values = [e['id'], e['name'], self.EMPLOYEE_GROUPS.get(e['employee_group'], ''), e['contractor_name'], e['site'],
+                          ', '.join(e['sites']), ', '.join(t['device_name'] for t in e['terminals']),
+                          ', '.join(t['device_name'] for t in e['terminals'] if 'face' in t['enrolled']),
+                          states[self.terminal_state(e)], 'Active' if e['active'] else 'Inactive']
+                for col, value in enumerate(values):
+                    sheet.write_string(row, col, str(value or ''))
+            sheet.freeze_panes(1, 2)
+            sheet.autofilter(0, 0, max(len(people), 1), len(headers) - 1)
+        return output.getvalue(), len(people)
+
     def employee_template(self, include_existing=False):
         from xlsxwriter import Workbook
         from .accounts import CURRENT

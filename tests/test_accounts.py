@@ -346,6 +346,80 @@ class AccountTests(unittest.TestCase):
         self.assertIn('North Plant', self.client.get('/api/employees/M1', headers=self.admin).json()['sites'])
         self.assertEqual([s['employees'] for s in self.client.get('/api/sites', headers=self.admin).json() if s['name'] == 'South'], [1])
 
+    def test_employee_column_filters_and_export(self):
+        """Spreadsheet-style column filters on the employee list, and the Excel export of the list as shown."""
+        import io
+        from openpyxl import load_workbook
+        for site in ('North', 'South'):
+            self.client.post('/api/sites', headers=self.admin, json={'name': site})
+        people = (('E1', 'Asha', ['North'], 'worker', 'Acme, Sons', True), ('E2', 'Bala', ['South'], 'staff', '', True),
+                  ('E3', '=1+1', ['North', 'South'], '', 'Other', True), ('E4', 'Dev', ['South'], 'worker', 'Acme, Sons', False))
+        for emp, name, sites, group, contractor, active in people:
+            body = {'id': emp, 'name': name, 'sites': sites, 'employee_group': group, 'contractor_name': contractor}
+            self.assertEqual(self.client.post('/api/employees', headers=self.admin, json=body).status_code, 201)
+            if not active:
+                self.assertEqual(self.client.put(f'/api/employees/{emp}', headers=self.admin, json={**body, 'active': False, 'version': 1}).status_code, 200)
+        self.client.post('/api/matrix/devices', headers=self.admin, json={'id': 'm-north', 'name': 'Gate N', 'site': 'North', 'model': 'ARGO FACEE',
+                         'firmware': 'V', 'serial_no': 'AABBCCDDEEF2', 'device_type': 8, 'address': '192.168.5.82'})
+        from attendance.store import Store
+        url = self.database_url()
+        db = Store(url.removeprefix('sqlite:///') if url.startswith('sqlite') else url)
+        with db.connect() as connection:
+            for emp, user in (('E1', '1'), ('E3', '3')):
+                connection.execute('INSERT INTO employee_devices(device_id,employee_id,terminal_user_id,reference_id) VALUES(?,?,?,?)', ('m-north', emp, user, int(user)))
+            connection.execute("INSERT INTO device_operations(id,device_id,employee_id,kind,state,parameters,employee_version,created_at,updated_at) "
+                               "VALUES('op1','m-north','E1','enroll_face','succeeded','{}',1,'2026-12-01T00:00:00.000000+00:00','2026-12-01T00:00:00.000000+00:00')")
+        if db.pool:
+            db.pool.close()
+
+        def ids(query, client=None, headers=None):
+            response = (client or self.client).get('/api/employees?' + query, headers=self.admin if client is None else headers)
+            self.assertEqual(response.status_code, 200, response.text)
+            return [e['id'] for e in response.json()['items']]
+        self.assertEqual(ids(''), ['E1', 'E2', 'E3', 'E4'])
+        self.assertEqual(ids('groups=worker'), ['E1', 'E4'])
+        self.assertEqual(ids('groups=staff&groups=none'), ['E2', 'E3'])
+        self.assertEqual(ids('contractors=Acme%2C%20Sons'), ['E1', 'E4'])   # a comma inside a name is one value
+        self.assertEqual(ids('contractors=&contractors=Other'), ['E2', 'E3'])   # blank = no contractor
+        self.assertEqual(ids('sites=North'), ['E1', 'E3'])
+        self.assertEqual(ids('sites=North&sites=South'), ['E1', 'E2', 'E3', 'E4'])
+        self.assertEqual(ids('status=inactive'), ['E4'])
+        self.assertEqual(ids('status=active&status=inactive'), ['E1', 'E2', 'E3', 'E4'])
+        self.assertEqual(ids('terminals=face'), ['E1'])
+        self.assertEqual(ids('terminals=pending'), ['E3'])
+        self.assertEqual(ids('terminals=none'), ['E2', 'E4'])
+        self.assertEqual(ids('terminals=none&terminals=face&status=active'), ['E1', 'E2'])
+        self.assertEqual(ids('groups=worker&sites=South&search=dev'), ['E4'])
+        # Paging keeps working when the terminal state is filtered.
+        first = self.client.get('/api/employees?terminals=none&terminals=pending&limit=2', headers=self.admin).json()
+        self.assertEqual(([e['id'] for e in first['items']], first['next']), (['E2', 'E3'], 'E3'))
+        self.assertEqual(ids('terminals=none&terminals=pending&limit=2&after=E3'), ['E4'])
+        for bad in ('groups=manager', 'status=maybe', 'terminals=x', 'sites=' + 'x' * 201):
+            self.assertEqual(self.client.get('/api/employees?' + bad, headers=self.admin).status_code, 400, bad)
+        options = self.client.get('/api/employees/filter-options', headers=self.admin).json()
+        self.assertEqual(options, {'contractors': ['Acme, Sons', 'Other'], 'sites': ['North', 'South']})
+
+        # Export = the list as filtered; text stays text.
+        exported = self.client.get('/api/employees/export.xlsx?groups=worker&groups=none&status=active', headers=self.admin)
+        self.assertEqual(exported.status_code, 200, exported.text)
+        rows = list(load_workbook(io.BytesIO(exported.content)).active.iter_rows(values_only=True))
+        self.assertEqual(rows[0][:4], ('Employee ID', 'Full name', 'Group', 'Contractor'))
+        self.assertEqual([r[0] for r in rows[1:]], ['E1', 'E3'])
+        self.assertEqual(rows[1], ('E1', 'Asha', 'Worker', 'Acme, Sons', 'North', 'North', 'Gate N', 'Gate N', 'Face registered', 'Active'))
+        self.assertEqual((rows[2][1], rows[2][5], rows[2][8]), ('=1+1', 'North, South', 'On terminal, no face yet'))
+        self.assertTrue(any(r['action'] == 'data.exported' and 'employee-list.xlsx: rows=2' in r['detail'] for r in self.client.get('/api/audit', headers=self.admin).json()))
+        # Scope and permission: a South-only enrolment operator (no export right).
+        _, south, _ = self.person('south@parason.com', 'enrolment_operator', sites=['South'])
+        self.assertEqual(ids('', south, {}), ['E2', 'E3', 'E4'])
+        self.assertEqual(ids('sites=North', south, {}), ['E3'])   # visible through South; never E1
+        self.assertEqual(south.get('/api/employees/filter-options').json()['contractors'], ['Acme, Sons', 'Other'])
+        self.assertEqual(ids('terminals=pending', south, {}), [])   # the North terminal is outside their scope
+        self.assertEqual(south.get('/api/employees/export.xlsx').status_code, 403)
+        _, hr, _ = self.person('hrs@parason.com', 'hr_admin', sites=['South'])
+        rows = list(load_workbook(io.BytesIO(hr.get('/api/employees/export.xlsx').content)).active.iter_rows(values_only=True))
+        self.assertEqual([r[0] for r in rows[1:]], ['E2', 'E3', 'E4'])
+        self.assertFalse(rows[2][6])   # no terminal names from another site
+
     def test_employee_excel_template_preview_and_import(self):
         from io import BytesIO
         from openpyxl import load_workbook

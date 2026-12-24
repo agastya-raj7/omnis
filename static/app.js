@@ -20,6 +20,7 @@ const ICONS = {
   chart: '<path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/>',
   monitor: '<path d="M18 8V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h8"/><path d="M10 19v-3.96 3.15"/><path d="M7 19h5"/><rect width="6" height="10" x="16" y="12" rx="2"/>',
   cloud: '<path d="M12 13v8l-4-4"/><path d="m12 21 4-4"/><path d="M4.393 15.269A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.436 8.284"/>',
+  filter: '<path d="M22 3H2l8 9.46V19l4 2v-8.54L22 3Z"/>',
   search: '<path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/>',
   menu: '<path d="M4 5h16"/><path d="M4 12h16"/><path d="M4 19h16"/>',
   x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
@@ -754,25 +755,118 @@ function punchRow(p, details = true) {
 
 // ================================================================ EMPLOYEES
 let employeeNext = null, employeeTimer = null, employeeRequest = 0;
+// Column filters work like a spreadsheet's: tick the values to keep. An empty list means "all".
+const employeeFilters = {groups: [], contractors: [], sites: [], terminals: [], status: []};
+let employeeFilterOptions = {contractors: [], sites: []};
+const EMPLOYEE_FILTER_CHOICES = {
+  groups: () => [['worker', 'Worker'], ['staff', 'Staff'], ['none', 'Not set']],
+  contractors: () => [['', '(No contractor)'], ...employeeFilterOptions.contractors.map(name => [name, name])],
+  sites: () => employeeFilterOptions.sites.map(name => [name, name]),
+  terminals: () => [['none', 'Not set up'], ['face', 'Face registered'], ['pending', 'On a terminal, no face yet']],
+  status: () => [['active', 'Active'], ['inactive', 'Inactive']],
+};
+function employeeFiltersActive() { return Object.values(employeeFilters).some(values => values.length); }
+function employeeQuery(extra = {}) {
+  const query = new URLSearchParams(), search = $('employee-search-text').value.trim();
+  if (search) query.set('search', search);
+  for (const [key, values] of Object.entries(employeeFilters)) for (const value of values) query.append(key, value);
+  for (const [key, value] of Object.entries(extra)) if (value !== '' && value !== null && value !== undefined) query.set(key, value);
+  return query.toString();
+}
+function markEmployeeFilters() {
+  for (const button of document.querySelectorAll('.th-filter')) {
+    const on = employeeFilters[button.dataset.key].length > 0;
+    button.classList.toggle('on', on); button.title = on ? 'Filtered. Click to change.' : 'Filter this column';
+  }
+  $('employee-filters-clear').hidden = !employeeFiltersActive();
+}
+let filterPop = null;
+function closeFilterPop() { if (filterPop) { filterPop.remove(); filterPop = null; } }
+function openFilterPop(button) {
+  const key = button.dataset.key, already = filterPop?.dataset.key === key;
+  closeFilterPop();
+  if (already) return;
+  const choices = EMPLOYEE_FILTER_CHOICES[key](), current = employeeFilters[key];
+  const boxes = choices.map(([value, label]) => h('label', {class: 'check', 'data-label': label.toLowerCase()},
+    h('input', {type: 'checkbox', value, checked: !current.length || current.includes(value)}), label));
+  const inputs = boxes.map(box => box.querySelector('input'));
+  const all = h('input', {type: 'checkbox'}), apply = h('button', {type: 'button', class: 'btn primary small'}, 'Apply');
+  const shown = () => boxes.filter(box => !box.hidden).map(box => box.querySelector('input'));
+  const sync = () => {
+    const visible = shown(), ticked = visible.filter(input => input.checked).length;
+    all.checked = visible.length > 0 && ticked === visible.length; all.indeterminate = ticked > 0 && ticked < visible.length;
+    apply.disabled = !inputs.some(input => input.checked);
+  };
+  all.addEventListener('change', () => { for (const input of shown()) input.checked = all.checked; sync(); });
+  for (const input of inputs) input.addEventListener('change', sync);
+  const find = h('input', {type: 'search', class: 'filter-find', placeholder: 'Search values', 'aria-label': 'Search values', hidden: choices.length < 9});
+  find.addEventListener('input', () => {
+    const text = find.value.trim().toLowerCase();
+    for (const box of boxes) box.hidden = !!text && !box.dataset.label.includes(text);
+    sync();
+  });
+  const done = values => { employeeFilters[key] = values; closeFilterPop(); markEmployeeFilters(); loadEmployees().catch(fail); };
+  apply.addEventListener('click', () => {
+    // When values are hidden by the search box, only the visible ticked ones are kept (as in Excel).
+    const pool = find.value.trim() ? shown() : inputs, ticked = pool.filter(input => input.checked).map(input => input.value);
+    done(ticked.length === choices.length ? [] : ticked);
+  });
+  filterPop = h('div', {class: 'filter-pop', role: 'dialog', 'aria-label': `Filter ${button.dataset.label}`, 'data-key': key},
+    find, choices.length ? h('label', {class: 'check filter-all'}, all, '(Select all)') : h('p', {class: 'muted'}, 'Nothing to filter by yet.'),
+    h('div', {class: 'filter-list'}, boxes),
+    h('div', {class: 'btn-row'}, apply, h('button', {type: 'button', class: 'btn small ghost', onclick: () => done([])}, 'Clear filter')));
+  document.body.append(filterPop); sync();
+  const at = button.getBoundingClientRect(), width = filterPop.offsetWidth, height = filterPop.offsetHeight;
+  filterPop.style.left = `${Math.max(8, Math.min(at.left, window.innerWidth - width - 8))}px`;
+  filterPop.style.top = `${at.bottom + 6 + height > window.innerHeight ? Math.max(8, at.top - height - 6) : at.bottom + 6}px`;
+  (find.hidden ? all : find).focus();
+}
+for (const cell of document.querySelectorAll('[data-page="employees"] th[data-filter]')) {
+  const label = cell.textContent.trim();
+  const button = h('button', {type: 'button', class: 'th-filter', 'data-key': cell.dataset.filter, 'data-label': label,
+    'aria-label': `Filter ${label}`, 'aria-haspopup': 'dialog', title: 'Filter this column'}, icon('filter'));
+  button.addEventListener('click', event => { event.stopPropagation(); openFilterPop(button); });
+  cell.append(button);
+}
+document.addEventListener('mousedown', event => { if (filterPop && !filterPop.contains(event.target) && !event.target.closest('.th-filter')) closeFilterPop(); });
+document.addEventListener('keydown', event => { if (event.key === 'Escape' && filterPop) closeFilterPop(); });
+window.addEventListener('resize', closeFilterPop);
+document.addEventListener('scroll', event => { if (filterPop && !filterPop.contains(event.target)) closeFilterPop(); }, true);
+async function loadEmployeeFilterOptions() {
+  try {
+    const options = await get('/api/employees/filter-options');
+    employeeFilterOptions = options;
+    // A value that no longer exists (renamed site, last person removed) must not keep filtering silently.
+    const before = employeeQuery();
+    employeeFilters.contractors = employeeFilters.contractors.filter(name => name === '' || options.contractors.includes(name));
+    employeeFilters.sites = employeeFilters.sites.filter(name => options.sites.includes(name));
+    if (before !== employeeQuery()) { markEmployeeFilters(); loadEmployees().catch(fail); }
+  } catch { /* the list itself reports problems */ }
+}
 async function loadEmployees(append = false) {
   const generation = navigation, mine = ++employeeRequest, search = $('employee-search-text').value.trim();
-  const group = $('employee-group-filter').value, site = $('employee-site-filter').value;
-  $('employee-filters-clear').hidden = !group && !site;
-  if (!append) void fillEmployeeSiteFilter();
-  const data = await get(`/api/employees?${params({search, group, site, limit: 100, after: append ? employeeNext : ''})}`);
+  const filtered = employeeFiltersActive();
+  markEmployeeFilters();
+  if (!append) { closeFilterPop(); void loadEmployeeFilterOptions(); }
+  const data = await get(`/api/employees?${employeeQuery({limit: 100, after: append ? employeeNext : ''})}`);
   if (generation !== navigation || mine !== employeeRequest) return;
   const body = $('employees');
   if (!append) body.replaceChildren();
   if (!data.items.length && !append) {
-    if (search || group || site) emptyRow(body, 8, search ? `No one matches “${search}”` : 'No one matches these filters', 'Check the spelling, or change or clear the filters.');
+    if (search || filtered) emptyRow(body, 8, search ? `No one matches “${search}”` : 'No one matches these filters', 'Check the spelling, or change or clear the filters.');
     else emptyRow(body, 8, 'No employees yet', 'Add your first employee to get started. ', navLink('Add employee', '/employees/new', 'btn primary small'));
   }
   for (const e of data.items) body.append(employeeRow(e));
   syncSelection();
   employeeNext = data.next; $('more-employees').hidden = !employeeNext;
   const count = body.querySelectorAll('tr[data-href]').length;
-  $('employee-count').textContent = count ? `${count}${employeeNext ? '+' : ''} ${search || group || site ? 'matching' : ''} employee${count === 1 ? '' : 's'}`.replace('  ', ' ') : '';
+  $('employee-count').textContent = count ? `${count}${employeeNext ? '+' : ''} ${search || filtered ? 'matching' : ''} employee${count === 1 ? '' : 's'}`.replace('  ', ' ') : '';
+  $('export-employees').disabled = !count;
 }
+busyButton($('export-employees'), async () => {
+  await download(`/api/employees/export.xlsx?${employeeQuery()}`, `omnis-employees-${new Date().toISOString().slice(0, 10)}.xlsx`, 120000);
+  toast('Employee list downloaded.');
+});
 function terminalChips(terminals) {
   if (!terminals?.length) return h('span', {class: 'muted'}, 'Not set up');
   return h('div', {class: 'chips'}, terminals.map(t => {
@@ -804,14 +898,7 @@ $('employees').addEventListener('click', event => {
 $('employee-search-text').addEventListener('input', () => { clearTimeout(employeeTimer); employeeTimer = setTimeout(() => loadEmployees().catch(fail), 250); });
 $('employee-search-text').addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); clearTimeout(employeeTimer); loadEmployees().catch(fail); } });
 busyButton($('more-employees'), () => loadEmployees(true));
-async function fillEmployeeSiteFilter() {
-  await loadSiteOptions();
-  const select = $('employee-site-filter'), value = select.value;
-  select.replaceChildren(h('option', {value: ''}, 'All sites'), ...siteList.map(s => h('option', {value: s.name}, s.name + (s.active ? '' : ' (inactive)'))));
-  select.value = siteList.some(s => s.name === value) ? value : '';
-}
-for (const id of ['employee-group-filter', 'employee-site-filter']) $(id).addEventListener('change', () => loadEmployees().catch(fail));
-$('employee-filters-clear').addEventListener('click', () => { $('employee-group-filter').value = ''; $('employee-site-filter').value = ''; loadEmployees().catch(fail); });
+$('employee-filters-clear').addEventListener('click', () => { for (const key of Object.keys(employeeFilters)) employeeFilters[key] = []; loadEmployees().catch(fail); });
 
 // ================================================================ EMPLOYEE EDITOR
 let employeeVersion = null, editorDirty = false, profileCopyRunning = false;
@@ -1949,7 +2036,7 @@ $('email-test-form').addEventListener('submit', async event => {
 
 // ================================================================ ADMINISTRATION: AUDIT LOG
 let auditOldest = null;
-const AUDIT_WORDS = {'auth.email_code_sent': 'Sign-in code emailed', 'auth.email_code_used': 'Signed in with an emailed code',
+const AUDIT_WORDS = {'data.exported': 'Downloaded data', 'auth.email_code_sent': 'Sign-in code emailed', 'auth.email_code_used': 'Signed in with an emailed code',
   'auth.email_code_not_sent': 'Sign-in code email failed', 'settings.sign_in_updated': 'Email sign-in code roles changed', 'auth.signed_in': 'Signed in', 'auth.password_failed': 'Wrong password', 'auth.mfa_failed': 'Wrong authenticator code',
   'auth.recovery_code_used': 'Used a recovery code', 'auth.inactive_user': 'Deactivated user tried to sign in', 'user.created': 'User added',
   'user.updated': 'User changed', 'user.mfa_enabled': 'Authenticator set up', 'user.mfa_reset': 'Authenticator reset', 'user.password_set': 'Password set (invitation)',

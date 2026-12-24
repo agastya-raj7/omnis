@@ -42,30 +42,96 @@ class Management:
         with self.connect() as db:
             self._audit(db, 'data.exported', '', f'{kind}: {detail}'[:300])
 
-    def employees(self, search='', after='', limit=100, group='', site=''):
+    EMPLOYEE_FILTERS = {'groups': ('worker', 'staff', 'none'), 'contractors': None, 'sites': None,
+                        'terminals': ('none', 'face', 'pending'), 'status': ('active', 'inactive')}
+
+    @staticmethod
+    def terminal_state(item):
+        """none = on no terminal, face = face captured on at least one, pending = on a terminal without a face yet."""
+        if not item['terminals']:
+            return 'none'
+        return 'face' if any('face' in t['enrolled'] for t in item['terminals']) else 'pending'
+
+    def employees(self, search='', after='', limit=100, group='', site='', filters=None):
+        """filters: column filters as in a spreadsheet, each a list of accepted values (empty = all):
+        groups, contractors ('' = no contractor), sites, terminals, status."""
         if not 1 <= limit <= 200 or len(search) > 200 or len(after) > 80 or len(site) > 200:
             raise ValueError('Invalid directory query')
         if group not in ('', 'worker', 'staff', 'none'):
             raise ValueError('Group filter must be worker, staff or none')
+        filters = dict(filters or {})
+        for key, values in filters.items():
+            allowed = self.EMPLOYEE_FILTERS.get(key, ())
+            if (key not in self.EMPLOYEE_FILTERS or not isinstance(values, list) or len(values) > 200
+                    or not all(isinstance(v, str) and len(v) <= 200 and (allowed is None or v in allowed) for v in values)):
+                raise ValueError('Invalid column filter')
         # Literal substring matching, including literal percent and underscore characters.
         pattern = '%' + search.lower().replace('!', '!!').replace('%', '!%').replace('_', '!_') + '%'
         from .accounts import employee_scope_sql
         scope, scope_params = employee_scope_sql('employees.id', 'contractor_name')
+        scope_params = list(scope_params)
         if group:
-            scope += ' AND employee_group=?'; scope_params = [*scope_params, '' if group == 'none' else group]
+            scope += ' AND employee_group=?'; scope_params.append('' if group == 'none' else group)
         if site:
             scope += ' AND EXISTS (SELECT 1 FROM employee_sites esf WHERE esf.employee_id=employees.id AND esf.site=?)'
-            scope_params = [*scope_params, site]
+            scope_params.append(site)
+
+        def marks(values):
+            return ','.join('?' for _ in values)
+        if filters.get('groups'):
+            values = ['' if v == 'none' else v for v in filters['groups']]
+            scope += f' AND employee_group IN ({marks(values)})'; scope_params += values
+        if filters.get('contractors'):
+            scope += f" AND contractor_name IN ({marks(filters['contractors'])})"; scope_params += filters['contractors']
+        if filters.get('sites'):
+            scope += (' AND EXISTS (SELECT 1 FROM employee_sites esc WHERE esc.employee_id=employees.id '
+                      f"AND esc.site IN ({marks(filters['sites'])}))")
+            scope_params += filters['sites']
+        if len(set(filters.get('status') or [])) == 1:
+            scope += ' AND active=?'; scope_params.append(1 if filters['status'][0] == 'active' else 0)
+        wanted = set(filters.get('terminals') or [])
+        if wanted == set(self.EMPLOYEE_FILTERS['terminals']):
+            wanted = set()
+        query = ("SELECT * FROM employees WHERE id>? AND "
+                 "(LOWER(id) LIKE ? ESCAPE '!' OR LOWER(name) LIKE ? ESCAPE '!' OR LOWER(contractor_name) LIKE ? ESCAPE '!')"
+                 + scope + " ORDER BY id LIMIT ?")
         with self.connect() as db:
-            rows = db.execute("SELECT * FROM employees WHERE id>? AND "
-                "(LOWER(id) LIKE ? ESCAPE '!' OR LOWER(name) LIKE ? ESCAPE '!' OR LOWER(contractor_name) LIKE ? ESCAPE '!')"
-                + scope + " ORDER BY id LIMIT ?",
-                (after, pattern, pattern, pattern, *scope_params, limit + 1)).fetchall()
-            items = [dict(r) for r in rows[:limit]]
-            self._attach_terminals(db, items)
+            if not wanted:
+                rows = db.execute(query, (after, pattern, pattern, pattern, *scope_params, limit + 1)).fetchall()
+                items, more = [dict(r) for r in rows[:limit]], len(rows) > limit
+                self._attach_terminals(db, items)
+            else:
+                # The terminal/face state comes from the operation history, so it is worked out per
+                # batch here rather than in SQL; batches continue until the page is full.
+                items, more, cursor = [], False, after
+                while not more:
+                    batch = [dict(r) for r in db.execute(query, (cursor, pattern, pattern, pattern, *scope_params, 500)).fetchall()]
+                    if not batch:
+                        break
+                    self._attach_terminals(db, batch)
+                    for item in batch:
+                        if self.terminal_state(item) in wanted:
+                            if len(items) == limit:
+                                more = True
+                                break
+                            items.append(item)
+                    cursor = batch[-1]['id']
+                    if len(batch) < 500:
+                        break
             self._attach_sites(db, items)
-        return {'items': items,
-                'next': rows[limit - 1]['id'] if len(rows) > limit else None}
+        return {'items': items, 'next': items[-1]['id'] if more else None}
+
+    def employee_filter_options(self):
+        """Values offered in the Employees column filters, limited to what the signed-in user may see."""
+        from .accounts import employee_scope_sql
+        scope, scope_params = employee_scope_sql('employees.id', 'contractor_name')
+        with self.connect() as db:
+            contractors = [r['contractor_name'] for r in db.execute(
+                "SELECT DISTINCT contractor_name FROM employees WHERE contractor_name<>''" + scope + ' ORDER BY contractor_name', tuple(scope_params))]
+            sites = [r['site'] for r in db.execute(
+                'SELECT DISTINCT es.site FROM employee_sites es JOIN employees ON employees.id=es.employee_id WHERE 1=1'
+                + scope + ' ORDER BY es.site', tuple(scope_params))]
+        return {'contractors': contractors, 'sites': sites}
 
     EMPLOYEE_GROUPS = {'worker': 'Worker', 'staff': 'Staff'}
 
