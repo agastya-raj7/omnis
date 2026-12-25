@@ -219,6 +219,33 @@ class StorageTests(unittest.TestCase):
         self.store.matrix_exchange('matrix-1','updateconfig',{'config-id':'10','status':'0'})
         self.assertEqual(self.store.operations()[0]['state'],'failed')
 
+    def test_operator_clears_unanswered_request(self):
+        from attendance.errors import Conflict
+        self.assigned_employee()
+        self.store.enable_commands('matrix-1',True)
+        payload={'device_id':'matrix-1','employee_id':'E1','kind':'user_sync'}
+        first=self.store.queue_operation(payload)
+        with self.assertRaises(Conflict):self.store.resolve_operation(first['id'],'failed')
+        self.store.matrix_exchange('matrix-1','getconfig',{})
+        with self.assertRaises(Conflict):self.store.resolve_operation(first['id'],'failed')
+        self.store.matrix_exchange('matrix-1','login',{})
+        self.assertEqual(self.store.operations()[0]['state'],'uncertain')
+        with self.assertRaises(ValueError):self.store.resolve_operation(first['id'],'maybe')
+        self.assertEqual(self.store.resolve_operation(first['id'],'failed'),{'state':'failed'})
+        with self.assertRaises(Conflict):self.store.resolve_operation(first['id'],'failed')
+        second=self.store.queue_operation(payload)
+        self.store.matrix_exchange('matrix-1','getconfig',{})
+        with self.store.connect() as db:
+            db.execute("UPDATE device_operations SET updated_at='2020-01-01T00:00:00+00:00' WHERE id=?",(second['id'],))
+        self.store.resolve_operation(second['id'],'succeeded')
+        latest=self.store.operations()[0]
+        self.assertEqual(latest['state'],'succeeded')
+        self.assertIn('administrator',latest['result'])
+        with self.store.connect() as db:
+            self.assertEqual(db.execute("SELECT sync_state FROM employee_devices WHERE employee_id='E1'").fetchone()['sync_state'],'succeeded')
+            self.assertEqual(db.execute("SELECT COUNT(*) AS n FROM audit WHERE action='operation.resolved'").fetchone()['n'],2)
+        self.store.queue_operation({**payload,'kind':'enroll_face'})
+
     def test_employee_edit_during_sync_keeps_assignment_stale(self):
         self.assigned_employee()
         self.store.enable_commands('matrix-1',True)

@@ -815,6 +815,13 @@ def create_app(device_only=False):
         db.require_operation_scope(operation_id)
         return db.cancel_operation(operation_id)
 
+    @app.post('/api/operations/{operation_id}/resolve', dependencies=[Depends(need('enrolment.run'))])
+    def resolve_operation(operation_id: str, body=Depends(payload), db=Depends(store)):
+        from .management import only
+        only(body[0], ('outcome',))
+        db.require_operation_scope(operation_id)
+        return db.resolve_operation(operation_id, body[0].get('outcome'))
+
     @app.put('/api/matrix/devices/{device_id}/offline-registration', dependencies=[Depends(need('terminals.manage'))])
     def configure_offline(device_id: str, body=Depends(payload), db=Depends(store)):
         db.require_device_scope(device_id)

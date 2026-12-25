@@ -708,7 +708,7 @@ async function loadOverview() {
     const href = `/enrolment?${params({employee: op.employee_id, device: op.device_id})}`;
     const age = (Date.now() - Date.parse(op.created_at)) / 60000;
     if (op.state === 'failed' && age < 3 * 24 * 60) alerts.push({tone: 'bad', title: `${OP_LABEL[op.kind]} failed for ${who}`, detail: `On ${where}, ${relTime(op.updated_at)}. ${opResult(op)}`, href, link: 'Open'});
-    else if (op.state === 'uncertain') alerts.push({tone: 'warn', title: `Result unknown: ${OP_LABEL[op.kind].toLowerCase()} for ${who}`, detail: `On ${where}. Check the terminal; new requests to it are blocked until this is resolved.`, href, link: 'Open'});
+    else if (op.state === 'uncertain') alerts.push({tone: 'warn', title: `Result unknown: ${OP_LABEL[op.kind].toLowerCase()} for ${who}`, detail: `On ${where}. Check the terminal; new requests to it are blocked until you clear it on the Face enrolment page.`, href, link: 'Open'});
     else if (['queued', 'sent'].includes(op.state)) {
       const device = byDevice.get(op.device_id);
       alerts.push({tone: age > 10 ? 'warn' : 'info', title: `${OP_LABEL[op.kind]} for ${who} is in progress`, detail: `${opStatus(op, isOnline(device))[0]} · ${where} · requested ${relTime(op.created_at)}`, href, link: 'Open'});
@@ -1352,6 +1352,17 @@ function cancelButton(op, label = 'Cancel request') {
     await send(`/api/operations/${encodeURIComponent(op.id)}/cancel`); toast('Request cancelled.'); await loadEnrolment();
   });
 }
+function canResolve(op) { return op && (op.state === 'uncertain' || (op.state === 'sent' && Date.now() - Date.parse(op.updated_at) > 5 * 60000)); }
+function resolveButtons(op, small = false) {
+  const settle = (outcome, done) => async () => {
+    await send(`/api/operations/${encodeURIComponent(op.id)}/resolve`, {outcome}); toast(done); await loadEnrolment();
+  };
+  const row = h('div', {class: 'btn-row'});
+  if (['user_sync', 'enroll_face', 'enroll_finger', 'enroll_card'].includes(op.kind))
+    row.append(busyButton(h('button', {type: 'button', class: 'btn small'}, small ? 'It worked' : 'It worked — mark as done'), settle('succeeded', 'Marked as done.')));
+  row.append(busyButton(h('button', {type: 'button', class: 'btn small danger'}, small ? 'Clear' : 'It did not work — clear it'), settle('failed', 'Cleared. You can try again.')));
+  return row;
+}
 function blockers(device, employee, forCapture) {
   const list = [];
   if (!device.commands_enabled) list.push(['Changes are paused for this terminal. Turn on “Allow Omnis to send changes” on the Terminals page.', navLink('Open Terminals', '/terminals')]);
@@ -1359,7 +1370,7 @@ function blockers(device, employee, forCapture) {
   const pending = devicePending(device);
   if (pending) {
     const who = pending.employee_id === employee.id ? employee.name : (pending.employee_name || pending.employee_id);
-    if (pending.state === 'uncertain') list.push([`The terminal’s last request (${OP_LABEL[pending.kind].toLowerCase()} for ${who}) has an unknown result. Check the terminal before sending anything new; ask IT to clear it.`]);
+    if (pending.state === 'uncertain') list.push([`The terminal’s last request (${OP_LABEL[pending.kind].toLowerCase()} for ${who}) has an unknown result. Check the terminal, then say below whether it worked.`, pending.employee_id === employee.id ? null : resolveButtons(pending)]);
     else if (!(pending.employee_id === employee.id)) list.push([`The terminal is busy: ${OP_LABEL[pending.kind].toLowerCase()} for ${who} (${opStatus(pending, isOnline(device))[0].toLowerCase()}). Wait for it to finish${pending.state === 'queued' ? ' or cancel it' : ''}.`, pending.state === 'queued' ? cancelButton(pending) : null]);
     else list.push(['Wait for the current request to finish.']);
   }
@@ -1426,7 +1437,7 @@ function renderFlow(device) {
   // Step 1: on terminal
   let s1;
   if (sync && ['queued', 'sent'].includes(sync.state)) s1 = step('busy', 1, `Adding to ${device.name}…`, online ? (sync.state === 'sent' ? 'Terminal is saving the person.' : 'Terminal picks this up within a few seconds.') : 'Terminal is offline — it will receive this when it reconnects.');
-  else if (sync?.state === 'uncertain') s1 = step('bad', 1, 'Result unknown', 'The terminal reconnected before confirming. Ask IT to check it.');
+  else if (sync?.state === 'uncertain') s1 = step('bad', 1, 'Result unknown', 'The terminal reconnected before confirming. Check the terminal, then choose below.');
   else if (synced) s1 = step('done', 1, `On ${device.name}`, 'The terminal confirmed the person.');
   else if (s.sync_state === 'stale') s1 = step('', 1, 'Details changed', 'The terminal will be updated first.');
   else if (s.sync_state === 'failed' || sync?.state === 'failed') s1 = step('bad', 1, 'Terminal did not accept the person', opResult(sync || {}) || 'Try again; if it repeats, check Technical details.');
@@ -1439,7 +1450,7 @@ function renderFlow(device) {
   else if (faceDone) s2 = step('done', 2, copy?.state === 'succeeded' && !(face?.state === 'succeeded') ? 'Face copied' : 'Face captured', relTime((copy?.state === 'succeeded' ? copy : face).updated_at));
   else if (chain) s2 = step('busy', 2, 'Waiting for step 1', chain.kind === 'copy' ? `Then the face is copied from ${chain.sourceName}.` : 'Capture starts automatically right after.');
   else if (face?.state === 'failed') s2 = step('bad', 2, 'Capture did not complete', `${relTime(face.updated_at)}. Try again, or use the terminal’s own screen (below).`);
-  else if (face?.state === 'uncertain') s2 = step('bad', 2, 'Result unknown', 'The terminal reconnected during capture. Check the terminal.');
+  else if (face?.state === 'uncertain') s2 = step('bad', 2, 'Result unknown', 'The terminal reconnected during capture. Try a punch, then choose below.');
   else s2 = step('', 2, 'Capture face', 'The person looks at the terminal camera.');
   const s3 = faceDone ? step('done', 3, 'Ready to punch', `Ask ${employee.name} to make a test punch.`) : step('', 3, 'Test punch', 'They punch once to confirm it works.');
   box.append(h('ol', {class: 'timeline'}, s1, s2, s3));
@@ -1451,6 +1462,11 @@ function renderFlow(device) {
   if (busy) {
     const pending = devicePending(device);
     if (pending && pending.state === 'queued' && pending.employee_id === employee.id) action.append(h('div', {class: 'btn-row'}, cancelButton(pending, 'Cancel')));
+    if (pending && pending.employee_id === employee.id && canResolve(pending)) {
+      action.append(h('p', {class: 'instructions'}, pending.kind === 'user_sync'
+        ? `${device.name} did not confirm this request. Check on the terminal whether ${employee.name} is there, then choose one.`
+        : `${device.name} did not confirm this request. Ask ${employee.name} to try a punch: if the terminal recognises them, it worked.`), resolveButtons(pending));
+    }
     if (chain && !pending) action.append(h('div', {class: 'btn-row'}, h('button', {type: 'button', class: 'btn small', onclick: () => { enrol.chain = null; renderFlow(device); }}, 'Stop')));
   } else {
     action.append(h('p', {class: 'instructions'}, faceDone ? `${employee.name}’s face is registered on ${device.name}.`
@@ -1519,7 +1535,7 @@ function renderHistory(operations) {
       h('td', {}, op.device_name || op.device_id),
       h('td', {}, OP_LABEL[op.kind] || op.kind),
       h('td', {}, pill(label, tone, {busy})),
-      h('td', {}, h('span', {class: 'cell-sub'}, opResult(op)), op.state === 'queued' ? cancelButton(op, 'Cancel') : null)));
+      h('td', {}, h('span', {class: 'cell-sub'}, opResult(op)), op.state === 'queued' ? cancelButton(op, 'Cancel') : canResolve(op) ? resolveButtons(op, true) : null)));
   }
 }
 $('history-scope').addEventListener('change', () => void loadEnrolment());
@@ -2036,7 +2052,7 @@ $('email-test-form').addEventListener('submit', async event => {
 
 // ================================================================ ADMINISTRATION: AUDIT LOG
 let auditOldest = null;
-const AUDIT_WORDS = {'data.exported': 'Downloaded data', 'auth.email_code_sent': 'Sign-in code emailed', 'auth.email_code_used': 'Signed in with an emailed code',
+const AUDIT_WORDS = {'operation.resolved': 'Unanswered terminal request cleared', 'data.exported': 'Downloaded data', 'auth.email_code_sent': 'Sign-in code emailed', 'auth.email_code_used': 'Signed in with an emailed code',
   'auth.email_code_not_sent': 'Sign-in code email failed', 'settings.sign_in_updated': 'Email sign-in code roles changed', 'auth.signed_in': 'Signed in', 'auth.password_failed': 'Wrong password', 'auth.mfa_failed': 'Wrong authenticator code',
   'auth.recovery_code_used': 'Used a recovery code', 'auth.inactive_user': 'Deactivated user tried to sign in', 'user.created': 'User added',
   'user.updated': 'User changed', 'user.mfa_enabled': 'Authenticator set up', 'user.mfa_reset': 'Authenticator reset', 'user.password_set': 'Password set (invitation)',

@@ -809,3 +809,41 @@ class Management:
                            "WHERE read_operation=? OR write_operation=?", (now(), operation_id, operation_id))
             self._audit(db, 'operation.cancelled', row['device_id'], operation_id)
         return {'state': 'cancelled'}
+
+    RESOLVE_AFTER_SECONDS = 300
+
+    def resolve_operation(self, operation_id, outcome):
+        """An operator settles a request the terminal never answered (uncertain, or sent and silent)."""
+        from datetime import datetime, timezone
+        from .store import now
+        if outcome not in ('failed', 'succeeded'):
+            raise ValueError('Choose whether it worked or not')
+        with self.connect() as db:
+            row = db.execute('SELECT device_id FROM device_operations WHERE id=?', (operation_id,)).fetchone()
+            if not row:
+                raise NotFound('Operation not found')
+            self._lock(db, row['device_id'])
+            row = db.execute('SELECT * FROM device_operations WHERE id=?', (operation_id,)).fetchone()
+            if row['state'] == 'sent':
+                age = (datetime.now(timezone.utc) - datetime.fromisoformat(row['updated_at'])).total_seconds()
+                if age < self.RESOLVE_AFTER_SECONDS:
+                    raise Conflict('The terminal may still be working on this. Wait five minutes before clearing it')
+            elif row['state'] != 'uncertain':
+                raise Conflict('Only a request with no answer from the terminal can be cleared')
+            if outcome == 'succeeded' and row['kind'] not in ('user_sync', 'enroll_face', 'enroll_finger', 'enroll_card'):
+                raise Conflict('This kind of request can only be cleared as not done')
+            moment = now()
+            note = ('Marked as done by an administrator; the terminal did not confirm it' if outcome == 'succeeded'
+                    else 'Cleared by an administrator; the terminal did not confirm it')
+            db.execute('UPDATE device_operations SET state=?,result=?,updated_at=? WHERE id=?', (outcome, note, moment, operation_id))
+            if row['kind'] == 'user_sync':
+                current = db.execute('SELECT device_version AS version FROM employees WHERE id=?', (row['employee_id'],)).fetchone()
+                sync_state = outcome if current and current['version'] == row['employee_version'] else 'stale'
+                db.execute('UPDATE employee_devices SET sync_state=? WHERE device_id=? AND employee_id=?',
+                           (sync_state, row['device_id'], row['employee_id']))
+            if row['kind'] in ('face_read', 'face_write'):
+                db.execute("UPDATE face_copies SET state='failed',result='Cleared by the administrator',updated_at=? "
+                           "WHERE (read_operation=? OR write_operation=?) AND state NOT IN ('succeeded','failed')",
+                           (moment, operation_id, operation_id))
+            self._audit(db, 'operation.resolved', row['device_id'], f"{operation_id} {row['kind']} was={row['state']} as={outcome}")
+        return {'state': outcome}
