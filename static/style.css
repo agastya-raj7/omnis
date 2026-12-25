@@ -536,3 +536,11 @@ html:has(body.is-locked){scrollbar-gutter:auto}
 .filter-pop .filter-list{display:grid;gap:7px;max-height:240px;overflow:auto;padding:2px 0}
 .filter-pop .check{font-weight:500;flex-wrap:nowrap}
 .filter-pop .btn-row{margin-top:4px}
+
+/* Reports: expand one employee-day to list its punches */
+.row-toggle{display:inline-grid;place-items:center;width:22px;height:22px;margin-right:10px;padding:0;border:1px solid var(--line,#d5dbd8);border-radius:6px;background:#fff;color:inherit;font:inherit;font-weight:600;line-height:1;cursor:pointer;vertical-align:middle;float:left;margin-top:8px}
+.row-toggle:hover{background:#eef3f0}
+tr.day-punches>td{background:#f6f8f7;padding:10px 16px 14px 52px}
+table.mini{border-collapse:collapse;width:auto;min-width:320px}
+table.mini th,table.mini td{padding:5px 18px 5px 0;border:0;text-align:left;font-size:.92em;background:none}
+table.mini th{font-weight:600;color:#5b6763}

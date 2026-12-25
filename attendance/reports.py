@@ -86,6 +86,26 @@ class Reports:
                 'notice': 'Punch records only. First/last times are not paid hours. No absence, shift or overtime calculation. Contractor/name use current employee details.'}
 
 
+    def attendance_day_punches(self, day='', site='', employee_id='', device_id='', terminal_user_id='', source='matrix', as_of=''):
+        """Every punch behind one row of the per-employee report, with the terminal that recorded it."""
+        if source not in ('matrix', 'simulator', 'all'):
+            raise ValueError('Invalid punch source')
+        for value in (day, site, employee_id, device_id, terminal_user_id):
+            if not isinstance(value, str) or len(value) > 200:
+                raise ValueError('Invalid report filter')
+        if not day or not (employee_id or (device_id and terminal_user_id)):
+            raise ValueError('Choose a day and a person')
+        when = date.fromisoformat(day)
+        base, values, _ = self._resolved_punches(when, when, employee_id, '', site, source, False, as_of)
+        if employee_id:
+            who, extra = 'r.central_id=?', [employee_id]
+        else:
+            who, extra = 'r.central_id IS NULL AND r.device_id=? AND r.employee_id=?', [device_id, terminal_user_id]
+        sql = base + f' SELECT r.occurred_at, dv.name AS terminal, r.site FROM resolved r JOIN devices dv ON dv.id=r.device_id WHERE {who} ORDER BY r.occurred_at LIMIT 500'
+        with self.connect() as db:
+            rows = db.execute(sql, (*values, *extra)).fetchall()
+        return {'items': [dict(row) for row in rows]}
+
     def _resolved_punches(self, first, last, employee_id='', contractor_name='',
                           site='', source='matrix', unassigned=False, as_of='', employee_group='', employee_site=''):
         zone = ZoneInfo('Asia/Kolkata')

@@ -695,6 +695,14 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(report(employee_site='South'),[('S1','staff')])
         self.assertEqual(report(employee_group='none'),[])
         self.assertEqual(self.client.get('/api/reports/attendance',headers=self.auth,params={'employee_group':'x'}).status_code,400)
+        row=self.client.get('/api/reports/attendance',headers=self.auth,params={'start':'2026-12-01','end':'2026-12-01','employee_id':'W1'}).json()['items'][0]
+        detail=self.client.get('/api/reports/attendance/day-punches',headers=self.auth,params={'day':row['day'],'site':row['site'],'employee_id':'W1'}).json()['items']
+        self.assertEqual(len(detail),row['punches'])
+        self.assertTrue(detail[0]['terminal'])
+        self.assertEqual(detail[0]['occurred_at'],row['first_punch'])
+        self.assertEqual(self.client.get('/api/reports/attendance/day-punches',headers=self.auth,params={'day':row['day'],'employee_id':'S1','site':'nowhere'}).json()['items'],[])
+        self.assertEqual(self.client.get('/api/reports/attendance/day-punches',headers=self.auth,params={'day':row['day']}).status_code,400)
+        self.assertEqual(self.client.get('/api/reports/attendance/day-punches').status_code,401)
         from io import BytesIO
         def excel(**q):
             r=self.client.get('/api/reports/punch-import.xlsx',headers=self.auth,params={'month':'2026-12',**q})

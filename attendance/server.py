@@ -972,6 +972,11 @@ def create_app(device_only=False):
             'X-Next-Offset':str(result['next_offset']) if result['next_offset'] is not None else '',
             'X-Report-As-Of':result['as_of'], 'X-Report-Timezone':'Asia/Kolkata', 'X-Metadata-Basis':'current_employee_profile'})
 
+    @app.get('/api/reports/attendance/day-punches', dependencies=[Depends(need('reports.view'))])
+    def attendance_day_punches(day: str = '', site: str = '', employee_id: str = '', device_id: str = '',
+            terminal_user_id: str = '', source: str = 'matrix', as_of: str = '', db=Depends(store)):
+        return db.attendance_day_punches(day, site, employee_id, device_id, terminal_user_id, source, as_of)
+
     @app.get('/api/punches', dependencies=[Depends(need('punches.view'))])
     def punches(device_id: str = '', employee_id: str = '', limit: int = 100,
                 before: int | None = None, start: str = '', end: str = '', omnis_employee_id: str = '',

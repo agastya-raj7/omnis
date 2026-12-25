@@ -1642,13 +1642,30 @@ function reportFilters() {
 const REPORT_COLUMNS = {
   employee: [['Employee', r => r.employee_id ? h('td', {}, navLink(r.employee_name, `/employees/${encodeURIComponent(r.employee_id)}/edit`, 'row-link'), h('span', {class: 'sub'}, r.employee_id)) : h('td', {}, h('strong', {class: 'muted'}, 'Not linked'), h('span', {class: 'sub'}, `Terminal user ${r.terminal_user_id} · ${r.unmapped_device_id}`))],
     ['Group', r => r.employee_group ? h('td', {}, h('span', {class: `group-tag ${r.employee_group}`}, GROUP_WORDS[r.employee_group])) : '—'],
-    ['Contractor', r => r.contractor_name || '—'], ['Day', r => prettyDay(r.day)], ['Punches', r => r.punches, 'num'], ['In / Out', r => `${r.in_count} / ${r.out_count}${r.unknown_count ? ` (+${r.unknown_count} ?)` : ''}`],
+    ['Contractor', r => r.contractor_name || '—'], ['Day', r => prettyDay(r.day)], ['Punches', r => r.punches, 'num'],
     ['First punch', r => clockFmt.format(new Date(r.first_punch)), 'nowrap'], ['Last punch', r => clockFmt.format(new Date(r.last_punch)), 'nowrap'], ['Punch location', r => r.site || '—']],
   contractor: [['Contractor', r => r.contractor_name || 'No contractor'], ['People', r => r.employees, 'num'], ['Person-days', r => r.person_days, 'num'], ['Punches', r => r.punches, 'num'],
-    ['In / Out', r => `${r.in_count} / ${r.out_count}`], ['Not linked', r => r.unmapped_punches, 'num'], ['Terminals', r => r.terminals, 'num'], ['First punch', r => stamp(r.first_punch), 'nowrap'], ['Last punch', r => stamp(r.last_punch), 'nowrap']],
+    ['Not linked', r => r.unmapped_punches, 'num'], ['Terminals', r => r.terminals, 'num'], ['First punch', r => stamp(r.first_punch), 'nowrap'], ['Last punch', r => stamp(r.last_punch), 'nowrap']],
   site: [['Site', r => r.site || '—'], ['People', r => r.employees, 'num'], ['Person-days', r => r.person_days, 'num'], ['Punches', r => r.punches, 'num'],
-    ['In / Out', r => `${r.in_count} / ${r.out_count}`], ['Not linked', r => r.unmapped_punches, 'num'], ['Terminals', r => r.terminals, 'num'], ['First punch', r => stamp(r.first_punch), 'nowrap'], ['Last punch', r => stamp(r.last_punch), 'nowrap']],
+    ['Not linked', r => r.unmapped_punches, 'num'], ['Terminals', r => r.terminals, 'num'], ['First punch', r => stamp(r.first_punch), 'nowrap'], ['Last punch', r => stamp(r.last_punch), 'nowrap']],
 };
+function dayPunchToggle(item, row, span) {
+  const button = h('button', {type: 'button', class: 'row-toggle', 'aria-expanded': 'false', 'aria-label': 'Show all punches of this day', title: 'Show all punches'}, '+');
+  let detail = null;
+  button.addEventListener('click', async () => {
+    if (detail) { detail.remove(); detail = null; button.textContent = '+'; button.setAttribute('aria-expanded', 'false'); return; }
+    const cell = h('td', {colspan: span}, 'Loading…');
+    detail = h('tr', {class: 'day-punches'}, cell); row.after(detail);
+    button.textContent = '−'; button.setAttribute('aria-expanded', 'true');
+    try {
+      const data = await get(`/api/reports/attendance/day-punches?${params({day: item.day, site: item.site, employee_id: item.employee_id,
+        device_id: item.employee_id ? '' : item.unmapped_device_id, terminal_user_id: item.employee_id ? '' : item.terminal_user_id, source: reportQuery.source, as_of: reportQuery.as_of})}`);
+      cell.replaceChildren(h('table', {class: 'mini'}, h('thead', {}, h('tr', {}, h('th', {}, '#'), h('th', {}, 'Time'), h('th', {}, 'Terminal'))),
+        h('tbody', {}, data.items.map((p, i) => h('tr', {}, h('td', {}, String(i + 1)), h('td', {class: 'nowrap'}, clockFmt.format(new Date(p.occurred_at))), h('td', {}, p.terminal))))));
+    } catch (error) { cell.textContent = `Could not load the punches. ${error.message}`; }
+  });
+  return button;
+}
 async function loadReport(append = false) {
   const generation = navigation, mine = ++reportRequest;
   const query = append ? reportQuery : reportFilters();
@@ -1663,9 +1680,13 @@ async function loadReport(append = false) {
     $('report-head').replaceChildren(h('tr', {}, columns.map(([label, , cls]) => h('th', {class: cls === 'num' ? 'num' : ''}, label))));
   }
   if (!data.items.length && !append) emptyRow($('report-rows'), columns.length, 'No punches in this period', 'Try a wider date range or fewer filters.');
-  for (const item of data.items) $('report-rows').append(h('tr', {}, columns.map(([, value, cls]) => { const v = value(item); return v instanceof Node && v.tagName === 'TD' ? v : h('td', {class: cls || ''}, v); })));
+  for (const item of data.items) {
+    const row = h('tr', {}, columns.map(([, value, cls]) => { const v = value(item); return v instanceof Node && v.tagName === 'TD' ? v : h('td', {class: cls || ''}, v); }));
+    if (query.group_by === 'employee') row.firstChild.prepend(dayPunchToggle(item, row, columns.length));
+    $('report-rows').append(row);
+  }
   reportNext = data.next_offset; $('report-more').hidden = reportNext === null;
-  const shown = $('report-rows').querySelectorAll('tr:not(:has(td.empty))').length;
+  const shown = $('report-rows').querySelectorAll('tr:not(.day-punches):not(:has(td.empty))').length;
   $('report-state').textContent = `${prettyDay(data.start)} – ${prettyDay(data.end)} · ${shown} row${shown === 1 ? '' : 's'}${reportNext === null ? '' : ' (more available)'}`;
 }
 $('report-filters').addEventListener('submit', event => { event.preventDefault(); loadReport().catch(fail); });
