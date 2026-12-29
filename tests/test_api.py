@@ -21,6 +21,8 @@ class ApiTests(unittest.TestCase):
         self.auth = {'Authorization':'Bearer '+'a'*64}
         for site in ('Test','Factory','Home','Local','New home','North','Pune plant','Remote','South','Home only','Plant'):
             self.client.post('/api/sites',headers=self.auth,json={'name':site})
+        for contractor in ('Acme','Acme Services','Vendor','Other'):
+            self.client.post('/api/contractors',headers=self.auth,json={'name':contractor})
 
     def database_url(self):
         return f'sqlite:///{self.temp.name}/test.db'

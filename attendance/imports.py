@@ -23,7 +23,7 @@ HELP = {
     'Site 2': 'Optional extra site where the person also works.',
     'Site 3': 'Optional extra site.',
     'Site 4': 'Optional extra site.',
-    'Contractor': 'Optional. Pick an existing contractor or type a new name. Leave empty for company employees.',
+    'Contractor': 'Optional. Choose from the list (Administration → Contractors). Leave empty for company employees.',
     'Active': 'Yes (default) or No. Inactive people cannot punch with their face.',
 }
 GROUPS = {'worker': 'worker', 'staff': 'staff'}
@@ -81,7 +81,7 @@ class Imports:
         from .accounts import CURRENT
         principal = CURRENT.get()
         sites = [s['name'] for s in self.sites() if s['active'] and (principal is None or principal.sites is None or s['name'] in principal.sites)]
-        contractors = self.attendance_filter_options()['contractors']
+        contractors = [c['name'] for c in self.contractors() if c['active'] and (principal is None or not principal.contractor or c['name'] == principal.contractor)]
         existing = []
         if include_existing:
             after = ''
@@ -126,8 +126,8 @@ class Imports:
                                                   'error_message': 'Choose a site from the list. New sites are added in Omnis → Administration → Sites.'})
             if contractors:
                 sheet.data_validation(1, 7, last, 7, {'validate': 'list', 'source': f"=Lists!$B$2:$B${len(contractors) + 1}",
-                                                      'error_type': 'information', 'error_title': 'New contractor?',
-                                                      'error_message': 'This contractor is not in Omnis yet. Click OK to keep the new name.'})
+                                                      'error_title': 'Unknown contractor',
+                                                      'error_message': 'Choose a contractor from the list. An Owner can add one under Administration → Contractors.'})
             sheet.data_validation(1, 8, last, 8, {'validate': 'list', 'source': '=Lists!$D$2:$D$3', 'error_title': 'Active',
                                                   'error_message': 'Choose Yes or No.'})
             for row, e in enumerate(existing, 1):
@@ -217,6 +217,7 @@ class Imports:
         if not rows:
             raise ValueError('No employees found in the file. Fill rows under the headings on the Employees sheet.')
         master = {s['name']: s['active'] for s in self.sites()}
+        contractor_master = {c['name']: c['active'] for c in self.contractors()}
         seen, outcomes = {}, []
         for number, cells in rows:
             errors, key = [], cells.get('Employee ID', '')
@@ -250,6 +251,11 @@ class Imports:
                     existing = None
                     if principal is not None and principal.sites is not None and self._employee_exists(key):
                         errors.append('This Employee ID belongs to someone at a site you cannot see')
+            if contractor and len(contractor) <= 200 and not (existing and contractor == (existing.get('contractor_name') or '')):
+                if contractor not in contractor_master:
+                    errors.append(f'Contractor “{contractor}” is not in Omnis (Administration → Contractors)')
+                elif not contractor_master[contractor]:
+                    errors.append(f'Contractor “{contractor}” is inactive')
             for site in sites:
                 if site not in master:
                     errors.append(f'Site “{site}” is not in Omnis (Administration → Sites)')

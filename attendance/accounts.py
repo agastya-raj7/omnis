@@ -319,6 +319,77 @@ class Accounts:
                 self._audit(db, 'site.activated' if active else 'site.deactivated', '', new)
         return {'name': new, 'active': int(active)}
 
+    # -------------------------------------------------------------- contractors master list
+    def contractors(self):
+        with self.connect() as db:
+            rows = db.execute('SELECT c.name,c.active,c.created_at,c.updated_at,'
+                              '(SELECT COUNT(*) FROM employees e WHERE e.contractor_name=c.name) AS employees,'
+                              '(SELECT COUNT(*) FROM users u WHERE u.contractor_name=c.name) AS users '
+                              'FROM contractors c ORDER BY LOWER(c.name)').fetchall()
+        return [dict(r) for r in rows]
+
+    @staticmethod
+    def _contractor_name(value):
+        if not isinstance(value, str) or not value.strip() or len(value.strip()) > 200:
+            raise ValueError('Contractor name must be 1–200 characters')
+        name = ' '.join(value.split())
+        if not re.fullmatch(r"[\w .,&()'/-]+", name):
+            raise ValueError('Contractor name may contain letters, numbers, spaces and . , & ( ) \' / -')
+        return name
+
+    def create_contractor(self, payload):
+        from .management import only
+        only(payload, ('name',))
+        name = self._contractor_name(payload.get('name'))
+        with self.connect() as db:
+            if db.execute('SELECT 1 FROM contractors WHERE LOWER(name)=LOWER(?)', (name,)).fetchone():
+                raise Conflict(f'Contractor “{name}” already exists')
+            moment = now()
+            db.execute('INSERT INTO contractors(name,active,created_at,updated_at) VALUES(?,?,?,?)', (name, 1, moment, moment))
+            self._audit(db, 'contractor.created', '', name)
+        return {'name': name, 'active': 1}
+
+    def update_contractor(self, name, payload):
+        from .management import only
+        only(payload, ('name', 'active'))
+        with self.connect() as db:
+            if self.pool is None:
+                db.execute('BEGIN IMMEDIATE')
+            row = db.execute('SELECT * FROM contractors WHERE name=?', (name,)).fetchone()
+            if not row:
+                raise NotFound('Contractor not found')
+            new = self._contractor_name(payload['name']) if 'name' in payload else name
+            active = payload.get('active', bool(row['active']))
+            if type(active) is not bool:
+                raise ValueError('active must be true or false')
+            if new != name:
+                if db.execute('SELECT 1 FROM contractors WHERE LOWER(name)=LOWER(?) AND name<>?', (new, name)).fetchone():
+                    raise Conflict(f'Contractor “{new}” already exists')
+                db.execute('UPDATE contractors SET name=? WHERE name=?', (new, name))
+                db.execute('UPDATE employees SET contractor_name=? WHERE contractor_name=?', (new, name))
+                db.execute('UPDATE users SET contractor_name=? WHERE contractor_name=?', (new, name))
+                self._audit(db, 'contractor.renamed', '', f'{name} -> {new}')
+            db.execute('UPDATE contractors SET active=?,updated_at=? WHERE name=?', (int(active), now(), new))
+            if bool(row['active']) != active:
+                self._audit(db, 'contractor.activated' if active else 'contractor.deactivated', '', new)
+        return {'name': new, 'active': int(active)}
+
+    def require_contractor(self, contractor, current=None):
+        """A contractor chosen for an employee or user must be in the master list; empty means none."""
+        if contractor is None or contractor == '':
+            return
+        if not isinstance(contractor, str) or len(contractor) > 200:
+            raise ValueError('contractor_name must be text of at most 200 characters')
+        name = contractor.strip()
+        if not name or name == current:
+            return
+        with self.connect() as db:
+            row = db.execute('SELECT active FROM contractors WHERE name=?', (name,)).fetchone()
+        if not row:
+            raise ValueError(f'Contractor “{name}” is not in the contractor list. An Owner can add it under Administration → Contractors.')
+        if not row['active']:
+            raise ValueError(f'Contractor “{name}” is inactive')
+
     def require_site(self, site, current=None):
         """A site chosen for an employee/terminal must be active in the master list and in the user's scope."""
         if not isinstance(site, str):
@@ -442,6 +513,10 @@ class Accounts:
         if not isinstance(contractor, str) or len(contractor) > 200:
             raise ValueError('contractor_name must be text of at most 200 characters')
         contractor = contractor.strip() if role == 'viewer' else ''
+        if contractor and not (existing and contractor == existing['contractor_name']):
+            known = db.execute('SELECT active FROM contractors WHERE name=?', (contractor,)).fetchone()
+            if not known or not known['active']:
+                raise ValueError(f'Contractor “{contractor}” is not an active entry in the contractor list')
         can_export = payload.get('can_export', bool(existing['can_export']) if existing else role == 'hr_admin')
         if type(can_export) is not bool:
             raise ValueError('can_export must be true or false')

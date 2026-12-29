@@ -39,6 +39,7 @@ const ICONS = {
   loader: '<path d="M21 12a9 9 0 1 1-6.219-8.56"/>',
   clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
   shield: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>',
+  briefcase: '<path d="M16 20V4a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/><rect width="20" height="14" x="2" y="6" rx="2"/>',
   'map-pin': '<path d="M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0"/><circle cx="12" cy="10" r="3"/>',
   mail: '<rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>',
   list: '<path d="M3 12h.01"/><path d="M3 18h.01"/><path d="M3 6h.01"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M8 6h13"/>',
@@ -230,6 +231,22 @@ async function loadSiteOptions() {
     setSite(select, keep);
   }
 }
+// Contractor fields are drop-downs fed by the master list; a record keeps its current value even if inactive.
+let contractorMaster = null;
+async function contractorNames(fresh = false) {
+  if (!contractorMaster || fresh) { try { contractorMaster = await get('/api/contractors'); } catch { contractorMaster = contractorMaster || []; } }
+  return contractorMaster;
+}
+function fillContractorSelect(select, current, emptyLabel) {
+  const build = (list, chosen = current) => {
+    const names = list.filter(c => c.active).map(c => c.name);
+    for (const extra of [current, chosen]) if (extra && !names.includes(extra)) names.push(extra);
+    select.replaceChildren(h('option', {value: ''}, emptyLabel), ...names.map(name => h('option', {value: name}, name)));
+    select.value = chosen;
+  };
+  build(contractorMaster || (current ? [{name: current, active: 1}] : []));
+  contractorNames(true).then(list => build(list, select.value));
+}
 // Employee sites: tick boxes; order of ticking decides the main (first) site.
 let employeeSiteOrder = [];
 function renderEmployeeSites() {
@@ -317,6 +334,7 @@ const PAGES = {
   '/offline-registrations': ['offline-registrations', 'Users from terminals', 'People enrolled directly on a terminal, waiting to be linked in Omnis.'],
   '/settings/users': ['settings-users', 'Users & roles', 'Who can sign in to Omnis, their role and which sites they see.'],
   '/settings/sites': ['settings-sites', 'Sites', 'The master list of sites used for employees, terminals and access.'],
+  '/settings/contractors': ['settings-contractors', 'Contractors', 'The master list of contractors used for employees and contractor-limited users.'],
   '/settings/email': ['settings-email', 'Email', 'Outgoing email for invitations, password resets and security notices.'],
   '/settings/hrms': ['settings-hrms', 'HRMS feed', 'The read-only punch feed PeoplePro pulls from Omnis.'],
   '/settings/audit': ['settings-audit', 'Audit log', 'Who did what, newest first.'],
@@ -324,7 +342,7 @@ const PAGES = {
 };
 const PAGE_PERMS = {overview: 'dashboard.view', employees: 'employees.view', 'employee-editor': 'employees.view', terminals: 'terminals.view',
   enrolment: 'enrolment.run', punches: 'punches.view', reports: 'reports.view', 'offline-registrations': 'offline.import',
-  'settings-users': 'users.manage', 'settings-sites': 'sites.manage', 'settings-email': 'settings.manage', 'settings-hrms': 'settings.manage', 'settings-audit': 'audit.view'};
+  'settings-users': 'users.manage', 'settings-sites': 'sites.manage', 'settings-contractors': 'sites.manage', 'settings-email': 'settings.manage', 'settings-hrms': 'settings.manage', 'settings-audit': 'audit.view'};
 const pageAllowed = page => !PAGE_PERMS[page] || can(PAGE_PERMS[page]);
 function homePath() {
   const first = Object.entries(PAGES).find(([, [page]]) => pageAllowed(page));
@@ -355,7 +373,7 @@ document.addEventListener('click', event => {
 window.addEventListener('popstate', () => void route());
 
 const LOADERS = {
-  'settings-users': () => loadUsers(), 'settings-sites': () => loadSites(), 'settings-email': loadEmailSettings, 'settings-hrms': loadHrmsFeed,
+  'settings-users': () => loadUsers(), 'settings-sites': () => loadSites(), 'settings-contractors': () => loadContractors(), 'settings-email': loadEmailSettings, 'settings-hrms': loadHrmsFeed,
   'settings-audit': first => loadAudit(first), profile: loadProfile, 'no-access': async () => {},
   overview: loadOverview, employees: () => loadEmployees(), 'employee-editor': loadEditor, terminals: loadTerminals,
   enrolment: loadEnrolment, punches: first => loadPunches(first), reports: loadReportsPage, 'offline-registrations': first => loadOffline(first),
@@ -909,7 +927,7 @@ function fillEmployee(e) {
   employeeSiteOrder = e.sites ? [...e.sites] : e.site ? [e.site] : [];
   renderEmployeeSites();
   for (const radio of $('employee-form').querySelectorAll('input[name=employee_group]')) radio.checked = radio.value === (e.employee_group || '');
-  field('contractor_name').value = e.contractor_name || ''; field('active').checked = e.active !== 0 && e.active !== false;
+  fillContractorSelect(field('contractor_name'), e.contractor_name || '', 'No contractor (company employee)'); field('active').checked = e.active !== 0 && e.active !== false;
   employeeVersion = e.version ?? null; $('employee-id').readOnly = employeeVersion !== null; editorDirty = false;
   const editable = can('employees.edit');
   for (const el of $('employee-form').elements) if (el.id !== 'employee-id') el.disabled = !editable && el.tagName !== 'A';
@@ -1836,7 +1854,7 @@ const PERM_WORDS = [
   ['enrolment.run', 'Put people on terminals, capture faces'], ['faces.copy', 'Copy faces between terminals'],
   ['offline.import', 'Link users created on terminals'], ['terminals.view', 'See terminals'], ['terminals.manage', 'Add / configure terminals'],
   ['punches.view', 'Punch history'], ['reports.view', 'Reports'], ['data.export', 'Download CSV / Excel'],
-  ['users.manage', 'Manage users'], ['sites.manage', 'Manage sites'], ['settings.manage', 'Email settings'], ['audit.view', 'Audit log'],
+  ['users.manage', 'Manage users'], ['sites.manage', 'Manage sites and contractors'], ['settings.manage', 'Email settings'], ['audit.view', 'Audit log'],
 ];
 let usersData = null, editingUser = null, contractorList = null;
 async function loadUsers() {
@@ -1864,7 +1882,7 @@ async function loadUsers() {
 }
 async function contractors() {
   if (contractorList) return contractorList;
-  try { contractorList = (await get('/api/reports/filter-options')).contractors; } catch { contractorList = []; }
+  try { contractorList = (await contractorNames(true)).filter(c => c.active).map(c => c.name); } catch { contractorList = []; }
   return contractorList;
 }
 function selectedRole() { return $('user-form').querySelector('input[name=user-role]:checked')?.value || ''; }
@@ -1976,6 +1994,30 @@ async function loadSites() {
       h('td', {class: 'num'}, site.users ?? '—'), h('td', {}, site.active ? pill('Active', 'ok') : pill('Inactive')), h('td', {class: 'num nowrap'}, rename, ' ', toggle)));
   }
 }
+async function loadContractors() {
+  const generation = navigation;
+  const list = await get('/api/contractors');
+  if (generation !== navigation) return;
+  contractorMaster = list; contractorList = null;
+  const body = $('contractors-rows'); body.replaceChildren();
+  if (!list.length) emptyRow(body, 5, 'No contractors yet', 'Add the first contractor above.');
+  for (const item of list) {
+    const rename = h('button', {type: 'button', class: 'btn small'}, icon('pencil'), 'Rename');
+    busyButton(rename, async () => {
+      const name = prompt(`New name for “${item.name}”. Employees and users of this contractor are updated too.`, item.name);
+      if (!name || name.trim() === item.name) return;
+      await send(`/api/contractors/${encodeURIComponent(item.name)}`, {name: name.trim()}, 'PUT'); toast('Contractor renamed everywhere.'); await loadContractors();
+    });
+    const toggle = h('button', {type: 'button', class: 'btn small ghost'}, item.active ? 'Deactivate' : 'Activate');
+    busyButton(toggle, async () => { await send(`/api/contractors/${encodeURIComponent(item.name)}`, {active: !item.active}, 'PUT'); await loadContractors(); });
+    body.append(h('tr', {}, h('td', {}, h('strong', {}, item.name)), h('td', {class: 'num'}, item.employees ?? '—'), h('td', {class: 'num'}, item.users ?? '—'),
+      h('td', {}, item.active ? pill('Active', 'ok') : pill('Inactive')), h('td', {class: 'num nowrap'}, rename, ' ', toggle)));
+  }
+}
+$('contractor-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  try { await send('/api/contractors', {name: $('contractor-name').value.trim()}); $('contractor-name').value = ''; toast('Contractor added.'); await loadContractors(); } catch (error) { fail(error); }
+});
 $('site-form').addEventListener('submit', async event => {
   event.preventDefault();
   try { await send('/api/sites', {name: $('site-name').value.trim()}); $('site-name').value = ''; toast('Site added.'); await loadSites(); } catch (error) { fail(error); }
@@ -2080,7 +2122,7 @@ const AUDIT_WORDS = {'operation.resolved': 'Unanswered terminal request cleared'
   'user.password_reset': 'Password reset by link', 'user.password_changed': 'Password changed', 'user.unlocked': 'Account unlocked',
   'user.setup_link_issued': 'Invitation link issued', 'user.reset_link_issued': 'Reset link issued', 'user.reset_requested': 'Forgot-password email requested',
   'user.sessions_revoked': 'Signed out everywhere', 'user.other_sessions_ended': 'Signed out other devices', 'user.recovery_codes_regenerated': 'New recovery codes',
-  'user.owner_recovered_cli': 'Owner access restored from server console', 'site.created': 'Site added', 'site.renamed': 'Site renamed',
+  'user.owner_recovered_cli': 'Owner access restored from server console', 'contractor.created': 'Contractor added', 'contractor.renamed': 'Contractor renamed', 'contractor.activated': 'Contractor activated', 'contractor.deactivated': 'Contractor deactivated', 'site.created': 'Site added', 'site.renamed': 'Site renamed',
   'site.activated': 'Site activated', 'site.deactivated': 'Site deactivated', 'settings.email_updated': 'Email settings changed',
   'settings.email_test_sent': 'Test email sent', 'employee.created': 'Employee added', 'employee.updated': 'Employee changed'};
 async function loadAudit(first = true, more = false) {

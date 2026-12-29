@@ -26,6 +26,8 @@ class AccountTests(unittest.TestCase):
         self.client = TestClient(self.app)
         self.client.__enter__()
         self.admin = {'Authorization': 'Bearer ' + 'a' * 64}
+        for contractor in ('Acme', 'Other', 'Acme, Sons'):
+            self.client.post('/api/contractors', headers=self.admin, json={'name': contractor})
         self.step = int(time.time()) // 30
         self.secrets = {}
 
@@ -306,7 +308,7 @@ class AccountTests(unittest.TestCase):
         public = {'/healthz', '/api/auth/login', '/api/auth/mfa', '/api/auth/mfa/email', '/api/auth/mfa/setup', '/api/auth/mfa/qr.svg',
                   '/api/auth/logout', '/api/auth/link', '/api/auth/forgot', '/api/simulator/{device_id}/events'}
         signed_in = {'/api/auth/me', '/api/profile', '/api/profile/password', '/api/profile/recovery-codes',
-                     '/api/profile/sessions/end-others', '/api/sites'}
+                     '/api/profile/sessions/end-others', '/api/sites', '/api/contractors'}
         from fastapi.routing import APIRoute
         unguarded = []
         for route in self.app.routes:
@@ -345,6 +347,39 @@ class AccountTests(unittest.TestCase):
         self.client.put('/api/sites/North', headers=self.admin, json={'name': 'North Plant'})
         self.assertIn('North Plant', self.client.get('/api/employees/M1', headers=self.admin).json()['sites'])
         self.assertEqual([s['employees'] for s in self.client.get('/api/sites', headers=self.admin).json() if s['name'] == 'South'], [1])
+
+    def test_contractor_master_list(self):
+        A = self.admin
+        self.assertEqual(self.client.get('/api/contractors').status_code, 401)
+        self.assertEqual(self.client.post('/api/contractors', headers=A, json={'name': 'acme'}).status_code, 409)
+        self.assertEqual(self.client.post('/api/contractors', headers=A, json={'name': '  '}).status_code, 400)
+        self.assertEqual(self.client.post('/api/contractors', headers=A, json={'name': 'Shree  Manpower'}).json()['name'], 'Shree Manpower')
+        self.client.post('/api/sites', headers=A, json={'name': 'North'})
+        new = lambda emp, contractor: self.client.post('/api/employees', headers=A, json={'id': emp, 'name': 'Person ' + emp, 'site': 'North', 'contractor_name': contractor})
+        self.assertEqual(new('C1', 'Nobody Ltd').status_code, 400)
+        self.assertEqual(new('C1', 'Shree Manpower').status_code, 201)
+        self.assertEqual(new('C2', '').status_code, 201)
+        _, viewer, _ = self.person('shree@parason.com', 'viewer', all_sites=True, contractor_name='Shree Manpower')
+        self.assertEqual([c['name'] for c in viewer.get('/api/contractors').json()], ['Shree Manpower'])
+        self.assertNotIn('employees', viewer.get('/api/contractors').json()[0])
+        self.assertEqual(viewer.post('/api/contractors', json={'name': 'X'}).status_code, 403)
+        row = next(c for c in self.client.get('/api/contractors', headers=A).json() if c['name'] == 'Shree Manpower')
+        self.assertEqual((row['employees'], row['users'], row['active']), (1, 1, 1))
+        # Rename follows employees and users.
+        self.assertEqual(self.client.put('/api/contractors/Shree Manpower', headers=A, json={'name': 'Other'}).status_code, 409)
+        self.assertEqual(self.client.put('/api/contractors/Shree Manpower', headers=A, json={'name': 'Shree Services'}).status_code, 200)
+        self.assertEqual(self.client.get('/api/employees/C1', headers=A).json()['contractor_name'], 'Shree Services')
+        self.assertEqual([c['name'] for c in viewer.get('/api/contractors').json()], ['Shree Services'])
+        self.assertEqual(self.client.put('/api/contractors/Missing', headers=A, json={'active': False}).status_code, 404)
+        # Inactive: existing people keep it, nobody new can take it.
+        self.assertEqual(self.client.put('/api/contractors/Shree Services', headers=A, json={'active': False}).status_code, 200)
+        self.assertEqual(new('C3', 'Shree Services').status_code, 400)
+        current = self.client.get('/api/employees/C1', headers=A).json()
+        keep = self.client.put('/api/employees/C1', headers=A, json={'name': 'Renamed', 'site': 'North', 'contractor_name': 'Shree Services', 'version': current['version']})
+        self.assertEqual(keep.status_code, 200)
+        actions = [r['action'] for r in self.client.get('/api/audit', headers=A).json()]
+        for action in ('contractor.created', 'contractor.renamed', 'contractor.deactivated'):
+            self.assertIn(action, actions)
 
     def test_employee_column_filters_and_export(self):
         """Spreadsheet-style column filters on the employee list, and the Excel export of the list as shown."""
@@ -437,7 +472,8 @@ class AccountTests(unittest.TestCase):
         self.assertEqual([c.value for c in sheet[1]][:4], ['Employee ID *', 'Full name *', 'Group *', 'Main site *'])
         sources = {str(v.sqref): v.formula1 for v in sheet.data_validations.dataValidation}
         self.assertIn('Lists!$C$2:$C$3', sources.values())  # Group drop-down
-        self.assertEqual([c.value for c in book['Lists']['A']][1:], ['North', 'South'])  # active sites only
+        self.assertEqual([c.value for c in book['Lists']['A'] if c.value][1:], ['North', 'South'])  # active sites only
+        self.assertEqual([c.value for c in book['Lists']['B'] if c.value][1:], ['Acme', 'Acme, Sons', 'Other'])  # contractor master list
         self.assertEqual([c.value for c in book['Lists']['C']][1:3], ['Worker', 'Staff'])
         rows = [
             ['W-10', 'Ramesh Patil', 'Worker', 'North', 'South', None, None, None, 'Yes'],

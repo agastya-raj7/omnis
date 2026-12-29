@@ -510,6 +510,24 @@ def create_app(device_only=False):
     def update_site(name: str, body=Depends(payload), db=Depends(store)):
         return db.update_site(name, body[0])
 
+    # ---------------------------------------------------------------- contractors master list
+    @app.get('/api/contractors')
+    def contractors(who=Depends(signed_in), db=Depends(store)):
+        items = db.contractors()
+        if who.contractor:
+            items = [c for c in items if c['name'] == who.contractor]
+        if not who.can('sites.manage'):
+            items = [{'name': c['name'], 'active': c['active']} for c in items]
+        return items
+
+    @app.post('/api/contractors', dependencies=[Depends(need('sites.manage'))], status_code=201)
+    def create_contractor(body=Depends(payload), db=Depends(store)):
+        return db.create_contractor(body[0])
+
+    @app.put('/api/contractors/{name}', dependencies=[Depends(need('sites.manage'))])
+    def update_contractor(name: str, body=Depends(payload), db=Depends(store)):
+        return db.update_contractor(name, body[0])
+
     # ---------------------------------------------------------------- email settings
     @app.get('/api/settings/email', dependencies=[Depends(need('settings.manage'))])
     def email_settings(db=Depends(store)):
@@ -658,6 +676,7 @@ def create_app(device_only=False):
     def create_employee(body=Depends(payload), db=Depends(store)):
         for site in chosen_sites(body[0]):
             db.require_site(site)
+        db.require_contractor(body[0].get('contractor_name'))
         return db.save_employee(body[0])
 
     @app.get('/api/employees/import-template.xlsx', dependencies=[Depends(need('employees.edit'))])
@@ -690,6 +709,7 @@ def create_app(device_only=False):
         requested = chosen_sites(data)
         for site in requested:
             db.require_site(site, current=site if site in existing['sites'] else None)
+        db.require_contractor(data.get('contractor_name'), current=existing['contractor_name'])
         who = CURRENT.get()
         # A site-limited editor cannot see (or remove) the employee's other sites; keep them.
         hidden = [site for site in existing['sites'] if who and who.sites is not None and site not in who.sites]
@@ -869,7 +889,7 @@ def create_app(device_only=False):
 
     for page_path in ('/employees', '/employees/new', '/employees/{employee_id}/edit',
                       '/terminals', '/enrolment', '/punches', '/offline-registrations', '/reports',
-                      '/settings', '/settings/users', '/settings/sites', '/settings/email', '/settings/hrms', '/settings/audit',
+                      '/settings', '/settings/users', '/settings/sites', '/settings/contractors', '/settings/email', '/settings/hrms', '/settings/audit',
                       '/profile', '/setup', '/reset', '/forgot'):
         app.add_api_route(page_path, index, methods=['GET'], include_in_schema=False)
 
